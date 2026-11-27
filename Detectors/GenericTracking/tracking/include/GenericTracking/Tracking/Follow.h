@@ -964,6 +964,7 @@ struct Branch {
   std::uint32_t count = 0U;
   std::uint32_t holes = 0U;
   bool crossed = false;
+  Scalar stepX2X0 = 0.F; ///< x/X0 of the step that reached the last row; 0 before the walk's first
 };
 
 /// A layer a step may reach: its nominal crossing and its distance from the
@@ -1164,6 +1165,7 @@ class FollowStage
     branch.state = static_cast<const BoundParameters&>(start); // the covariance travels as its factors
     branch.factors = factorCovariance(start.cov);
     auto end = FollowEnd::kCapacity;
+    std::uint32_t kinkSteps = 0U;
     // The inactive layers' tail resumes from the state and time box before
     // the last row when the unconfirmed drop removes it.
     [[maybe_unused]] BoundParameters beforeLast = branch.state;            // NOLINT(misc-const-correctness): written only for layouts with inactive layers
@@ -1179,6 +1181,7 @@ class FollowStage
         break;
       }
       branch.crossed = false;
+      const std::uint32_t holesBefore = branch.holes;
       Child child;
       if (nominal(branch, box, direction, targets, nTargets, child, observe, group)) {
         observe.taken(child.row, child.chi2);
@@ -1189,6 +1192,42 @@ class FollowStage
         }
         take(branch, box, child);
         continue;
+      }
+      // The kink step: a step that ends the walk at a hole, up to the
+      // iteration's maxKinks times a direction, taken again with a kink at the
+      // row the track stands on (`widenForKink`). Its row is taken only where
+      // the next step finds a row from it, or, inward, where no step follows,
+      // which nothing can confirm: the layout-end refusal then judges it as
+      // any innermost row.
+      if (kinkSteps < static_cast<std::uint32_t>(mParameters->maxKinks) && branch.crossed && mParameters->kinkScale2 > 1.F) {
+        ++kinkSteps;
+        Branch retry = branch;
+        retry.holes = holesBefore;
+        retry.crossed = false;
+        Child kinked;
+        std::uint32_t next = ClusterList<kMaxClusters>::kNoCluster;
+        Scalar witness = 0.F;
+        const bool found = widenForKink(retry, box, targets[0], direction) && nominal(retry, box, direction, targets, nTargets, kinked, follow::NoObserver{}, group);
+        bool confirmed = found && confirmation(retry, box, direction, kinked, next, witness, WorkCounter::kFollowUpdates, group);
+        if (found && !confirmed && direction == PropagationDirection::kBackward) {
+          Branch ahead = retry;
+          auto aheadBox = box;
+          take(ahead, aheadBox, kinked);
+          follow::Target beyond[follow::maxDegree<Det>];
+          confirmed = targetsOf(ahead.state, direction, beyond) == 0U;
+        }
+        if (confirmed) {
+          observe.taken(kinked.row, kinked.chi2);
+          if constexpr (Detector<Det>::inactiveLayers != 0U) {
+            beforeLast = branch.state;
+            beforeLastFactors = branch.factors;
+            beforeLastBox = box;
+          }
+          branch.holes = retry.holes;
+          branch.stepX2X0 = retry.stepX2X0;
+          take(branch, box, kinked);
+          continue;
+        }
       }
       end = branch.holes > mParameters->followHoles ? FollowEnd::kHoles : FollowEnd::kNoRow;
       break;
@@ -1297,6 +1336,32 @@ class FollowStage
       .secondHalfWidth = follow::kOpenBound,
     };
     return follow::predictedWindow(mPropagator, *mParameters, *mGeometry, detail::LinkSteps{}, state, factors, target.layer, direction, target.prediction, window, reach, &traversed);
+  }
+
+  /// \a branch's covariance with a kink on the surface it stands on: the
+  /// angles' variance raised by the scattering of the material on both sides
+  /// of its row -- the step that reached it and the nearer half of the step
+  /// toward \a target -- its theta0 scaled to the iteration's kink sigma
+  /// (kinkScale2 - 1 more). Both sides, since a gap's material is booked to
+  /// the nearer half of the step across it: a wall just before the row lies
+  /// in the previous step. Whether the target's window could be made.
+  [[nodiscard]] GPUhdi() bool widenForKink(Branch& branch, const TimeEstPS& box, const follow::Target& target, PropagationDirection direction) const
+  {
+    CandidateWindow window;
+    Scalar reach[2]{};
+    detail::StepMaterial traversed;
+    if (!targetWindow(branch.state, branch.factors, box, target, direction, window, reach, traversed)) {
+      return false;
+    }
+    const Scalar around = traversed.nearerX2X0 + branch.stepX2X0;
+    const Scalar theta0 = highlandTheta0(around, around, mPropagator.momentum(branch.state.qOverP()), mPropagator.massGeV, mPropagator.absCharge);
+    const auto extra = scatteringNoise(theta0 * o2::gpu::CAMath::Sqrt(mParameters->kinkScale2 - 1.F), branch.state.theta());
+    Scalar cov[kBoundCovSize]{};
+    covarianceFromFactors(branch.factors, cov);
+    cov[covIndex(kPhi, kPhi)] += extra.phi;
+    cov[covIndex(kTheta, kTheta)] += extra.theta;
+    branch.factors = factorCovariance(cov);
+    return true;
   }
 
   /// The layers a step from \a state may reach in \a direction, into
@@ -1474,6 +1539,7 @@ class FollowStage
       if (passing == 0U) {
         return false;
       }
+      branch.stepX2X0 = traversed.nearerX2X0 + traversed.fartherX2X0;
       if (passing == 1U) {
         if constexpr (Group::kLanes > 1U) {
           child = follow::shared(group, child, firstLane);
