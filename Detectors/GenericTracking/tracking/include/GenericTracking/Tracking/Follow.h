@@ -438,9 +438,9 @@ inline constexpr Scalar kOpenBound = 1.e4F;
 /// state is
 /// carried to the plane touching the layer there, with the material's noise
 /// (`transportCandidate`), and the window's half-widths are:
-///  - the gate's sigma of the prediction's spread, its covariance plus the
-///    pair windows' resolution term, projected onto phi and the second
-///    coordinate;
+///  - the gate's sigma of what the update's chi2 weighs: the prediction's
+///    covariance plus the layer's sensor resolution (`layerResolution`),
+///    along phi and the second coordinate;
 ///  - plus the layer's envelope about its nominal position, its
 ///    measurements' radii on a barrel layer or z on a disc, times the track's
 ///    slope there: a sensor anywhere in it, tilted, overlapping or curved, is
@@ -488,12 +488,14 @@ GPUhdi() bool predictedWindow(const Prop& prop, const IterationParameters<Det>& 
   if (!(variance0 > 0.F) || !(variance1 > 0.F)) {
     return false;
   }
-  // The window spans the prediction's variance at what the update's gate
-  // admits on one axis, sqrt(clusterChi2Max), not the pair cut's nSigma; the
-  // row's own variance, which the gate adds, is not in it.
+  // The window spans what the update's gate admits on one axis,
+  // sqrt(clusterChi2Max) (not the pair cut's nSigma), of the prediction's
+  // variance plus the row's own, which the gate adds: a coarse sensor's rows
+  // (a TOF pad) lie up to half a pitch from where the track crossed.
   const Scalar nSigma = Math::Sqrt(parameters.clusterChi2Max);
-  const Scalar phiSpread = nSigma * Math::Sqrt(barrel ? variance0 : variance1) / radius;
-  const Scalar secondSpread = nSigma * Math::Sqrt(barrel ? variance1 : variance0);
+  const auto& resolution = parameters.layerResolutions[target];
+  const Scalar phiSpread = nSigma * Math::Sqrt((barrel ? variance0 : variance1) + resolution.varRPhi) / radius;
+  const Scalar secondSpread = nSigma * Math::Sqrt((barrel ? variance1 : variance0) + resolution.varSecond);
   // How far the crossing moves per unit of the layer's position, along the
   // track there: alpha is its transverse direction from the radial one. The
   // transverse path is 1 / cos(alpha) per unit of radius on a barrel layer,

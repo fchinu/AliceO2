@@ -335,9 +335,10 @@ struct IterationParameters {
   bool roadSize = false;
   /// `IterationSettings::minPGeV` [GeV]: above 0 the tracklet stage's disc
   /// windows per source (the host chooses its instantiation by it), which
-  /// read it, and every layer's resolution, which they read too
-  /// (`layerResolution`). After the others, so that none moves.
+  /// read it. After the others, so that none moves.
   Scalar discWindowMinP = 0.F;
+  /// Every layer's resolution (`layerResolution`): the tracklet stage's
+  /// target terms and the follow's windows (`follow::predictedWindow`).
   LayerResolution layerResolutions[kLayerCount]{};
 };
 
