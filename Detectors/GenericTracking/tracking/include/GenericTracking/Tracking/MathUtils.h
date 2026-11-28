@@ -46,6 +46,11 @@ namespace detail
 /// two errors meet at one argument; the type takes the fewest terms whose
 /// meeting point's error is within kDSincTarget eps, and switches there:
 /// below it the series, above it the closed form, neither beyond the target.
+/// The model leaves out the evaluation's own rounding, which for float adds
+/// about 2 eps on either side of the switch: both stay within the target for
+/// |x| up to 2 with correctly rounded sin and cos, while a sin or cos about
+/// one ulp off can take the closed form past it. Subnormal x has no relative
+/// bound (x / 3 underflows).
 inline constexpr double kDSincTarget = 8.;
 
 [[nodiscard]] constexpr double dSincSeriesError(std::int32_t terms, double x)
@@ -128,7 +133,8 @@ GPUhdi() GPUAlwaysInline() void sincVersine(T x, T& sincX, T& versineX)
 
 /// d/dx of sinc: its series below the type's switch, the closed form
 /// (cos x - sinc x) / x above, each within `detail::kDSincTarget` eps of the
-/// truth by the model of `detail::DSincSeries`.
+/// truth by the model of `detail::DSincSeries` and its rounding (sin and cos
+/// correctly rounded, normal x).
 template <typename T>
 GPUhdi() GPUAlwaysInline() T dSinc(T x)
 {
