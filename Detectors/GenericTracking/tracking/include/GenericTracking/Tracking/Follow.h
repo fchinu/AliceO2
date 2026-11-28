@@ -953,7 +953,8 @@ inline constexpr std::uint32_t maxDegree = [] {
 /// One direction of a track's follow: where it stands, its covariance's
 /// factors, the rows it took, the last one's chi2 (the unconfirmed drop removes it), the holes it
 /// crossed, whether its latest step, one that took no row, crossed a
-/// sensor without a row, and whether that step passed a crossing it cannot
+/// sensor without a row (and whether one of those crossings was certain, inside
+/// a sensor by n sigma), and whether that step passed a crossing it cannot
 /// place on a sensor or in a gap.
 template <std::size_t K>
 struct Branch {
@@ -965,6 +966,7 @@ struct Branch {
   std::uint32_t count = 0U;
   std::uint32_t holes = 0U;
   bool crossed = false;
+  bool crossedCertain = false; ///< the latest step crossed a sensor without a row, inside it by n sigma
   bool uncertain = false; ///< the latest step passed a crossing within n sigma of a sensor's edge
   Scalar stepX2X0 = 0.F;  ///< x/X0 of the step that reached the last row; before the walk's first, the road's step into its end row
 };
@@ -999,8 +1001,8 @@ struct Target {
 ///  - **The lookahead.** Where more than one row passes, each is taken and the next step
 ///    made from there: the rows it confirms rank first, by their chi2 plus
 ///    the confirming row's; the others by their chi2; then the row.
-///  - **The unconfirmed drop.** A direction whose last step crossed a sensor without a row
-///    drops its last row, which nothing confirms.
+///  - **The unconfirmed drop.** A direction whose last step crossed a sensor without a row --
+///    inward inside it by n sigma -- drops its last row, which nothing confirms.
 ///
 /// Inward starts from the inner state updated with the beam line where the
 /// iteration has the beam constraint (\a BeamLine, its own instantiation),
@@ -1189,6 +1191,7 @@ class FollowStage
         break;
       }
       branch.crossed = false;
+      branch.crossedCertain = false;
       branch.uncertain = false;
       const std::uint32_t holesBefore = branch.holes;
       Child child;
@@ -1225,6 +1228,7 @@ class FollowStage
         Branch retry = branch;
         retry.holes = holesBefore;
         retry.crossed = false;
+        retry.crossedCertain = false;
         Child kinked;
         std::uint32_t next = ClusterList<kMaxClusters>::kNoCluster;
         Scalar witness = 0.F;
@@ -1253,11 +1257,13 @@ class FollowStage
       end = branch.holes > mParameters->followHoles ? FollowEnd::kHoles : FollowEnd::kNoRow;
       break;
     }
-    // The unconfirmed drop: the last step crossed a sensor without a row; the
-    // last row, which nothing confirms, goes -- unless, outward, its density
-    // is high (`densityKept`).
+    // The unconfirmed drop: the last step crossed a sensor without a row --
+    // inward certainly (an uncertain crossing may be a petal's gap, which the
+    // particle passed); the last row, which nothing confirms, goes -- unless,
+    // outward, its density is high (`densityKept`).
     [[maybe_unused]] bool dropped = false;
-    if (branch.crossed && branch.count != 0U && !densityKept(branch, direction)) {
+    const bool unconfirmed = direction == PropagationDirection::kBackward ? branch.crossedCertain : branch.crossed;
+    if (unconfirmed && branch.count != 0U && !densityKept(branch, direction)) {
       --branch.count;
       dropped = true;
       countWork(WorkCounter::kFollowUnconfirmed);
@@ -1491,6 +1497,7 @@ class FollowStage
       const bool crossed = crossesSensor(branch.state, branch.factors, target, reach, traversed, direction, certain);
       observe.hole(target.layer, crossed);
       branch.crossed = branch.crossed || crossed;
+      branch.crossedCertain = branch.crossedCertain || (crossed && certain);
       if (crossed && certain && ++branch.holes > mParameters->followHoles) {
         return false;
       }
@@ -1716,6 +1723,7 @@ class FollowStage
     branch.lastChi2 = child.chi2;
     branch.lastDeterminant = child.determinant;
     branch.crossed = false;
+    branch.crossedCertain = false;
     box += timeBoxAt(mFrame->measurements(), child.row);
   }
 
