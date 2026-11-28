@@ -59,6 +59,7 @@
 
 #include "GenericTracking/Base/ElementaryMath.h"
 #include "GenericTracking/Base/Geometry.h"
+#include "GenericTracking/Base/ProgramOptions.h"
 #include "GenericTracking/Base/Statistics.h"
 #include "GenericTracking/Detectors/ITS.h"
 #include "GenericTracking/Detectors/MFT.h"
@@ -78,7 +79,6 @@
 #include <TFile.h>
 #include <TGeoManager.h>
 #include <TTree.h>
-#include <boost/program_options.hpp>
 
 #include <algorithm>
 #include <atomic>

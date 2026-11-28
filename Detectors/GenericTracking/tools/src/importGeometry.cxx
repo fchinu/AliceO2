@@ -31,6 +31,7 @@
 #include "GenericTracking/Base/ElementaryMath.h"
 #include "GenericTracking/Base/Geometry.h"
 #include "GenericTracking/Base/LayerEnvelopes.h"
+#include "GenericTracking/Base/ProgramOptions.h"
 #include "GenericTracking/Detectors/ITS.h"
 #include "GenericTracking/Detectors/ITS3.h"
 #include "GenericTracking/Detectors/MFT.h"
@@ -45,8 +46,6 @@
 #include "MathUtils/Cartesian.h"
 #include "TRKBase/GeometryTGeo.h"
 #include "TRKBase/SegmentationChip.h"
-
-#include <boost/program_options.hpp>
 
 #include <algorithm>
 #include <array>

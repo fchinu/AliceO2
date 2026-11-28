@@ -4837,6 +4837,9 @@ class CompleteAnatomy
             ownRows.push_back(row);
           }
         }
+        if (ownRows.empty()) {
+          throw std::logic_error("CompleteAnatomy: a layer of the chain's rows holds none of them");
+        }
         std::uint32_t own = ownRows.front();
         const TargetSeen* last = nullptr;
         bool ownTaken = false;

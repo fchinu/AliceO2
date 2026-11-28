@@ -40,6 +40,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <ranges>
+#include <stdexcept>
 #include <vector>
 
 namespace o2::gtrk::study
@@ -92,11 +93,15 @@ inline constexpr std::uint8_t kProcessPair = 5U;    ///< kPPair
   return products;
 }
 
-/// Where \a particle decayed: its first decay product's production point
-/// (it has decay products).
+/// Where \a particle decayed: its first decay product's production point.
+/// Throws std::logic_error if it has none (the callers ask only for decays).
 [[nodiscard]] inline const Vec3D& decayPointOf(const DecayTrees& trees, const TreeParticle& particle)
 {
-  return decayProducts(trees, particle).front()->vertex;
+  const auto products = decayProducts(trees, particle);
+  if (products.empty()) {
+    throw std::logic_error("decayPointOf: a particle without decay products");
+  }
+  return products.front()->vertex;
 }
 
 /// A decay down to its leaves.

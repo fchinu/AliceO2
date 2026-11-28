@@ -49,6 +49,7 @@
 /// run it whenever the geometry, the placement or the converter changes.
 
 #include "GenericTracking/Base/ElementaryMath.h"
+#include "GenericTracking/Base/ProgramOptions.h"
 #include "GenericTracking/Base/Statistics.h"
 #include "GenericTracking/Detectors/ITS.h"
 #include "GenericTracking/Detectors/ITS3.h"
@@ -89,7 +90,6 @@
 
 #include <TFile.h>
 #include <TTree.h>
-#include <boost/program_options.hpp>
 #include <gsl/span>
 
 #include <algorithm>

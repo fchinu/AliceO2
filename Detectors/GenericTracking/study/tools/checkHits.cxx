@@ -21,6 +21,7 @@
 /// only informs.
 
 #include "GenericTracking/Base/Geometry.h"
+#include "GenericTracking/Base/ProgramOptions.h"
 #include "GenericTracking/Base/Statistics.h"
 #include "GenericTracking/Detectors/ITS.h"
 #include "GenericTracking/Detectors/MFT.h"
@@ -31,8 +32,6 @@
 #include "GenericTracking/Tools/SensorFrame.h"
 
 #include "DetectorsBase/GeometryManager.h"
-
-#include <boost/program_options.hpp>
 
 #include <algorithm>
 #include <cmath>

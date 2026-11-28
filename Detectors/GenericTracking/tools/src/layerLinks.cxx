@@ -35,6 +35,7 @@
 
 #include "GenericTracking/Base/ElementaryMath.h"
 #include "GenericTracking/Base/Geometry.h"
+#include "GenericTracking/Base/ProgramOptions.h"
 #include "GenericTracking/Detectors/ITS.h"
 #include "GenericTracking/Detectors/ITS3.h"
 #include "GenericTracking/Detectors/MFT.h"
@@ -49,8 +50,6 @@
 #include "DataFormatsParameters/GRPMagField.h"
 #include "DetectorsBase/GeometryManager.h"
 #include "DetectorsBase/Propagator.h"
-
-#include <boost/program_options.hpp>
 
 #include <algorithm>
 #include <array>

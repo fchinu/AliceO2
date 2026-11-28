@@ -14,6 +14,7 @@
 ///        the MFT or the ALICE 3 barrel tracker.
 
 #include "GenericTracking/Base/Geometry.h"
+#include "GenericTracking/Base/ProgramOptions.h"
 #include "GenericTracking/Detectors/ITS.h"
 #include "GenericTracking/Detectors/ITS3.h"
 #include "GenericTracking/Detectors/TRKFT3.h"
@@ -26,7 +27,6 @@
 #include "DetectorsBase/MatLayerCylSet.h"
 
 #include <TGeoNavigator.h>
-#include <boost/program_options.hpp>
 
 #include <algorithm>
 #include <array>
