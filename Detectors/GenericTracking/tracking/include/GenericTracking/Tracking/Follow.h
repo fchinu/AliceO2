@@ -966,7 +966,7 @@ struct Branch {
   std::uint32_t holes = 0U;
   bool crossed = false;
   bool uncertain = false; ///< the latest step passed a crossing within n sigma of a sensor's edge
-  Scalar stepX2X0 = 0.F;  ///< x/X0 of the step that reached the last row; 0 before the walk's first
+  Scalar stepX2X0 = 0.F;  ///< x/X0 of the step that reached the last row; before the walk's first, the road's step into its end row
 };
 
 /// A layer a step may reach: its nominal crossing and its distance from the
@@ -1081,8 +1081,13 @@ class FollowStage
     const auto capacity = kMaxClusters - count;
     auto box = trackTimeBox(mFrame->measurements(), rows, static_cast<std::uint8_t>(count));
     const std::uint64_t heldLayers = heldInactive(rows, count);
-    proposal.outwardCount = walk(outer, PropagationDirection::kForward, proposal.outward, capacity, box, heldLayers, observe, group);
-    walkInward(inner, rows.index[0], capacity - proposal.outwardCount, box, heldLayers, proposal, observe, group);
+    // The road's rows next to each end, whose steps into the end rows a kink
+    // step there takes (`walk`).
+    const auto& measurements = mFrame->measurements();
+    const LayerID beforeOuter = mGeometry->surface(measurements.surface[rows.index[count - 2U]]).layer;
+    const LayerID beforeInner = mGeometry->surface(measurements.surface[rows.index[1]]).layer;
+    proposal.outwardCount = walk(outer, beforeOuter, PropagationDirection::kForward, proposal.outward, capacity, box, heldLayers, observe, group);
+    walkInward(inner, rows.index[0], beforeInner, capacity - proposal.outwardCount, box, heldLayers, proposal, observe, group);
   }
 
   /// What a nominal step from \a state, its covariance \a factors, in
@@ -1127,10 +1132,10 @@ class FollowStage
   /// over \a capacity rows at most, where the stage follows inward and rows
   /// are left; \a heldLayers as `walk`'s.
   template <typename Observer, typename Group>
-  GPUhdi() GPUAlwaysInline() void walkInward(const BoundTrackState& inner, std::uint32_t innermostRow, std::uint32_t capacity, TimeEstPS& box, std::uint64_t heldLayers, Proposal& proposal, const Observer& observe, const Group& group) const
+  GPUhdi() GPUAlwaysInline() void walkInward(const BoundTrackState& inner, std::uint32_t innermostRow, LayerID before, std::uint32_t capacity, TimeEstPS& box, std::uint64_t heldLayers, Proposal& proposal, const Observer& observe, const Group& group) const
   {
     if (mInward && capacity != 0U) {
-      proposal.inwardCount = walk(inwardStart(inner, innermostRow), PropagationDirection::kBackward, proposal.inward, capacity, box, heldLayers, observe, group);
+      proposal.inwardCount = walk(inwardStart(inner, innermostRow), before, PropagationDirection::kBackward, proposal.inward, capacity, box, heldLayers, observe, group);
     }
   }
 
@@ -1160,12 +1165,13 @@ class FollowStage
   /// \a rows, \a box the track's time box; how many rows. The lanes of
   /// \a group walk it together.
   template <typename Observer, typename Group = SoloGroup>
-  GPUhdi() GPUAlwaysInline() std::uint8_t walk(const BoundTrackState& start, PropagationDirection direction, std::uint32_t* rows, std::uint32_t capacity, TimeEstPS& box, std::uint64_t heldLayers, const Observer& observe, const Group& group = {}) const
+  GPUhdi() GPUAlwaysInline() std::uint8_t walk(const BoundTrackState& start, LayerID before, PropagationDirection direction, std::uint32_t* rows, std::uint32_t capacity, TimeEstPS& box, std::uint64_t heldLayers, const Observer& observe, const Group& group = {}) const
   {
     observe.begin(direction);
     Branch branch;
     branch.state = static_cast<const BoundParameters&>(start); // the covariance travels as its factors
     branch.factors = factorCovariance(start.cov);
+    branch.stepX2X0 = stepInto(branch, before, box, direction);
     auto end = FollowEnd::kCapacity;
     std::uint32_t kinkSteps = 0U;
     // The inactive layers' tail resumes from the state and time box before
@@ -1351,6 +1357,26 @@ class FollowStage
       .secondHalfWidth = follow::kOpenBound,
     };
     return follow::predictedWindow(mPropagator, *mParameters, *mGeometry, detail::LinkSteps{}, state, factors, target.layer, direction, target.prediction, window, reach, &traversed);
+  }
+
+  /// The x/X0 of the road's step into the row \a branch starts on, from its
+  /// row on \a before, the road's layer before it in \a direction: the
+  /// walk's first `stepX2X0`, the material a kink step at the start row
+  /// takes from the step that reached it, as from any later row's. The step
+  /// is looked up backward from the start (a link's material is the same
+  /// both ways); 0 where it makes no window.
+  [[nodiscard]] GPUhdi() Scalar stepInto(const Branch& branch, LayerID before, const TimeEstPS& box, PropagationDirection direction) const
+  {
+    const auto back = direction == PropagationDirection::kForward ? PropagationDirection::kBackward : PropagationDirection::kForward;
+    const auto start = layerCrossingStart(mPropagator, mGeometry->planeOf(branch.state), branch.state);
+    const follow::Target target{.distance2 = 0.F, .layer = before, .prediction = predictLayerCrossing(*mParameters, start, before, back)};
+    if (target.prediction.status != PropagationStatus::kOk) {
+      return 0.F;
+    }
+    CandidateWindow window;
+    Scalar reach[2]{};
+    detail::StepMaterial traversed;
+    return targetWindow(branch.state, branch.factors, box, target, back, window, reach, traversed) ? traversed.nearerX2X0 + traversed.fartherX2X0 : 0.F;
   }
 
   /// \a branch's covariance with a kink on the surface it stands on: the
