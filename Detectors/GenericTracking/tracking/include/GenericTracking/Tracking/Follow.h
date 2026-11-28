@@ -438,9 +438,9 @@ inline constexpr Scalar kOpenBound = 1.e4F;
 /// state is
 /// carried to the plane touching the layer there, with the material's noise
 /// (`transportCandidate`), and the window's half-widths are:
-///  - the gate's sigma of the prediction's spread, its covariance plus the
-///    pair windows' resolution term, projected onto phi and the second
-///    coordinate;
+///  - the gate's sigma of what the update's chi2 weighs: the prediction's
+///    covariance plus the layer's sensor resolution (`layerResolution`),
+///    along phi and the second coordinate;
 ///  - plus the layer's envelope about its nominal position, its
 ///    measurements' radii on a barrel layer or z on a disc, times the track's
 ///    slope there: a sensor anywhere in it, tilted, overlapping or curved, is
@@ -488,12 +488,14 @@ GPUhdi() bool predictedWindow(const Prop& prop, const IterationParameters<Det>& 
   if (!(variance0 > 0.F) || !(variance1 > 0.F)) {
     return false;
   }
-  // The window spans the prediction's variance at what the update's gate
-  // admits on one axis, sqrt(clusterChi2Max), not the pair cut's nSigma; the
-  // row's own variance, which the gate adds, is not in it.
+  // The window spans what the update's gate admits on one axis,
+  // sqrt(clusterChi2Max) (not the pair cut's nSigma), of the prediction's
+  // variance plus the row's own, which the gate adds: a coarse sensor's rows
+  // (a TOF pad) lie up to half a pitch from where the track crossed.
   const Scalar nSigma = Math::Sqrt(parameters.clusterChi2Max);
-  const Scalar phiSpread = nSigma * Math::Sqrt(barrel ? variance0 : variance1) / radius;
-  const Scalar secondSpread = nSigma * Math::Sqrt(barrel ? variance1 : variance0);
+  const auto& resolution = parameters.layerResolutions[target];
+  const Scalar phiSpread = nSigma * Math::Sqrt((barrel ? variance0 : variance1) + resolution.varRPhi) / radius;
+  const Scalar secondSpread = nSigma * Math::Sqrt((barrel ? variance1 : variance0) + resolution.varSecond);
   // How far the crossing moves per unit of the layer's position, along the
   // track there: alpha is its transverse direction from the radial one. The
   // transverse path is 1 / cos(alpha) per unit of radius on a barrel layer,
@@ -951,7 +953,8 @@ inline constexpr std::uint32_t maxDegree = [] {
 /// One direction of a track's follow: where it stands, its covariance's
 /// factors, the rows it took, the last one's chi2 (the unconfirmed drop removes it), the holes it
 /// crossed, whether its latest step, one that took no row, crossed a
-/// sensor without a row.
+/// sensor without a row, and whether that step passed a crossing it cannot
+/// place on a sensor or in a gap.
 template <std::size_t K>
 struct Branch {
   BoundParameters state;
@@ -962,6 +965,8 @@ struct Branch {
   std::uint32_t count = 0U;
   std::uint32_t holes = 0U;
   bool crossed = false;
+  bool uncertain = false; ///< the latest step passed a crossing within n sigma of a sensor's edge
+  Scalar stepX2X0 = 0.F;  ///< x/X0 of the step that reached the last row; before the walk's first, the road's step into its end row
 };
 
 /// A layer a step may reach: its nominal crossing and its distance from the
@@ -1076,8 +1081,13 @@ class FollowStage
     const auto capacity = kMaxClusters - count;
     auto box = trackTimeBox(mFrame->measurements(), rows, static_cast<std::uint8_t>(count));
     const std::uint64_t heldLayers = heldInactive(rows, count);
-    proposal.outwardCount = walk(outer, PropagationDirection::kForward, proposal.outward, capacity, box, heldLayers, observe, group);
-    walkInward(inner, rows.index[0], capacity - proposal.outwardCount, box, heldLayers, proposal, observe, group);
+    // The road's rows next to each end, whose steps into the end rows a kink
+    // step there takes (`walk`).
+    const auto& measurements = mFrame->measurements();
+    const LayerID beforeOuter = mGeometry->surface(measurements.surface[rows.index[count - 2U]]).layer;
+    const LayerID beforeInner = mGeometry->surface(measurements.surface[rows.index[1]]).layer;
+    proposal.outwardCount = walk(outer, beforeOuter, PropagationDirection::kForward, proposal.outward, capacity, box, heldLayers, observe, group);
+    walkInward(inner, rows.index[0], beforeInner, capacity - proposal.outwardCount, box, heldLayers, proposal, observe, group);
   }
 
   /// What a nominal step from \a state, its covariance \a factors, in
@@ -1122,10 +1132,10 @@ class FollowStage
   /// over \a capacity rows at most, where the stage follows inward and rows
   /// are left; \a heldLayers as `walk`'s.
   template <typename Observer, typename Group>
-  GPUhdi() GPUAlwaysInline() void walkInward(const BoundTrackState& inner, std::uint32_t innermostRow, std::uint32_t capacity, TimeEstPS& box, std::uint64_t heldLayers, Proposal& proposal, const Observer& observe, const Group& group) const
+  GPUhdi() GPUAlwaysInline() void walkInward(const BoundTrackState& inner, std::uint32_t innermostRow, LayerID before, std::uint32_t capacity, TimeEstPS& box, std::uint64_t heldLayers, Proposal& proposal, const Observer& observe, const Group& group) const
   {
     if (mInward && capacity != 0U) {
-      proposal.inwardCount = walk(inwardStart(inner, innermostRow), PropagationDirection::kBackward, proposal.inward, capacity, box, heldLayers, observe, group);
+      proposal.inwardCount = walk(inwardStart(inner, innermostRow), before, PropagationDirection::kBackward, proposal.inward, capacity, box, heldLayers, observe, group);
     }
   }
 
@@ -1155,13 +1165,15 @@ class FollowStage
   /// \a rows, \a box the track's time box; how many rows. The lanes of
   /// \a group walk it together.
   template <typename Observer, typename Group = SoloGroup>
-  GPUhdi() GPUAlwaysInline() std::uint8_t walk(const BoundTrackState& start, PropagationDirection direction, std::uint32_t* rows, std::uint32_t capacity, TimeEstPS& box, std::uint64_t heldLayers, const Observer& observe, const Group& group = {}) const
+  GPUhdi() GPUAlwaysInline() std::uint8_t walk(const BoundTrackState& start, LayerID before, PropagationDirection direction, std::uint32_t* rows, std::uint32_t capacity, TimeEstPS& box, std::uint64_t heldLayers, const Observer& observe, const Group& group = {}) const
   {
     observe.begin(direction);
     Branch branch;
     branch.state = static_cast<const BoundParameters&>(start); // the covariance travels as its factors
     branch.factors = factorCovariance(start.cov);
+    branch.stepX2X0 = stepInto(branch, before, box, direction);
     auto end = FollowEnd::kCapacity;
+    std::uint32_t kinkSteps = 0U;
     // The inactive layers' tail resumes from the state and time box before
     // the last row when the unconfirmed drop removes it.
     [[maybe_unused]] BoundParameters beforeLast = branch.state;            // NOLINT(misc-const-correctness): written only for layouts with inactive layers
@@ -1177,8 +1189,22 @@ class FollowStage
         break;
       }
       branch.crossed = false;
+      branch.uncertain = false;
+      const std::uint32_t holesBefore = branch.holes;
       Child child;
-      if (nominal(branch, box, direction, targets, nTargets, child, observe, group)) {
+      bool stepFound = nominal(branch, box, direction, targets, nTargets, child, observe, group);
+      // A row beyond an uncertain crossing, one that may be a hole, is taken
+      // only where the next step confirms it; else the walk ends, as on holes.
+      if (stepFound && branch.uncertain) {
+        std::uint32_t next = ClusterList<kMaxClusters>::kNoCluster;
+        Scalar witness = 0.F;
+        stepFound = confirmation(branch, box, direction, child, next, witness, WorkCounter::kFollowUpdates, group);
+        if (!stepFound) {
+          end = FollowEnd::kHoles;
+          break;
+        }
+      }
+      if (stepFound) {
         observe.taken(child.row, child.chi2);
         if constexpr (Detector<Det>::inactiveLayers != 0U) {
           beforeLast = branch.state;
@@ -1187,6 +1213,42 @@ class FollowStage
         }
         take(branch, box, child);
         continue;
+      }
+      // The kink step: a step that ends the walk at a hole, up to the
+      // iteration's maxKinks times a direction, taken again with a kink at the
+      // row the track stands on (`widenForKink`). Its row is taken only where
+      // the next step finds a row from it, or, inward, where no step follows,
+      // which nothing can confirm: the layout-end refusal then judges it as
+      // any innermost row.
+      if (kinkSteps < static_cast<std::uint32_t>(mParameters->maxKinks) && branch.crossed && mParameters->kinkScale2 > 1.F) {
+        ++kinkSteps;
+        Branch retry = branch;
+        retry.holes = holesBefore;
+        retry.crossed = false;
+        Child kinked;
+        std::uint32_t next = ClusterList<kMaxClusters>::kNoCluster;
+        Scalar witness = 0.F;
+        const bool found = widenForKink(retry, box, targets[0], direction) && nominal(retry, box, direction, targets, nTargets, kinked, follow::NoObserver{}, group);
+        bool confirmed = found && confirmation(retry, box, direction, kinked, next, witness, WorkCounter::kFollowUpdates, group);
+        if (found && !confirmed && direction == PropagationDirection::kBackward) {
+          Branch ahead = retry;
+          auto aheadBox = box;
+          take(ahead, aheadBox, kinked);
+          follow::Target beyond[follow::maxDegree<Det>];
+          confirmed = targetsOf(ahead.state, direction, beyond) == 0U;
+        }
+        if (confirmed) {
+          observe.taken(kinked.row, kinked.chi2);
+          if constexpr (Detector<Det>::inactiveLayers != 0U) {
+            beforeLast = branch.state;
+            beforeLastFactors = branch.factors;
+            beforeLastBox = box;
+          }
+          branch.holes = retry.holes;
+          branch.stepX2X0 = retry.stepX2X0;
+          take(branch, box, kinked);
+          continue;
+        }
       }
       end = branch.holes > mParameters->followHoles ? FollowEnd::kHoles : FollowEnd::kNoRow;
       break;
@@ -1297,12 +1359,64 @@ class FollowStage
     return follow::predictedWindow(mPropagator, *mParameters, *mGeometry, detail::LinkSteps{}, state, factors, target.layer, direction, target.prediction, window, reach, &traversed);
   }
 
+  /// The x/X0 of the road's step into the row \a branch starts on, from its
+  /// row on \a before, the road's layer before it in \a direction: the
+  /// walk's first `stepX2X0`, the material a kink step at the start row
+  /// takes from the step that reached it, as from any later row's. The step
+  /// is looked up backward from the start (a link's material is the same
+  /// both ways); 0 where it makes no window.
+  [[nodiscard]] GPUhdi() Scalar stepInto(const Branch& branch, LayerID before, const TimeEstPS& box, PropagationDirection direction) const
+  {
+    const auto back = direction == PropagationDirection::kForward ? PropagationDirection::kBackward : PropagationDirection::kForward;
+    const auto start = layerCrossingStart(mPropagator, mGeometry->planeOf(branch.state), branch.state);
+    const follow::Target target{.distance2 = 0.F, .layer = before, .prediction = predictLayerCrossing(*mParameters, start, before, back)};
+    if (target.prediction.status != PropagationStatus::kOk) {
+      return 0.F;
+    }
+    CandidateWindow window;
+    Scalar reach[2]{};
+    detail::StepMaterial traversed;
+    return targetWindow(branch.state, branch.factors, box, target, back, window, reach, traversed) ? traversed.nearerX2X0 + traversed.fartherX2X0 : 0.F;
+  }
+
+  /// \a branch's covariance with a kink on the surface it stands on: the
+  /// angles' variance raised by the scattering of the material on both sides
+  /// of its row -- the step that reached it and the nearer half of the step
+  /// toward \a target -- its theta0 scaled to the iteration's kink sigma
+  /// (kinkScale2 - 1 more). Both sides, since a gap's material is booked to
+  /// the nearer half of the step across it: a wall just before the row lies
+  /// in the previous step. Whether the target's window could be made.
+  [[nodiscard]] GPUhdi() bool widenForKink(Branch& branch, const TimeEstPS& box, const follow::Target& target, PropagationDirection direction) const
+  {
+    CandidateWindow window;
+    Scalar reach[2]{};
+    detail::StepMaterial traversed;
+    if (!targetWindow(branch.state, branch.factors, box, target, direction, window, reach, traversed)) {
+      return false;
+    }
+    const Scalar around = traversed.nearerX2X0 + branch.stepX2X0;
+    const Scalar theta0 = highlandTheta0(around, around, mPropagator.momentum(branch.state.qOverP()), mPropagator.massGeV, mPropagator.absCharge);
+    const auto extra = scatteringNoise(theta0 * o2::gpu::CAMath::Sqrt(mParameters->kinkScale2 - 1.F), branch.state.theta());
+    Scalar cov[kBoundCovSize]{};
+    covarianceFromFactors(branch.factors, cov);
+    cov[covIndex(kPhi, kPhi)] += extra.phi;
+    cov[covIndex(kTheta, kTheta)] += extra.theta;
+    branch.factors = factorCovariance(cov);
+    return true;
+  }
+
   /// The layers a step from \a state may reach in \a direction, into
   /// \a targets, nearest crossing first; how many.
   [[nodiscard]] GPUhdi() std::uint32_t targetsOf(const BoundParameters& state, PropagationDirection direction, follow::Target* targets) const
   {
+    return targetsOf(state, direction, targets, mGeometry->surface(state.surface).layer);
+  }
+
+  /// The layers \a current's links lead to, as `targetsOf` from \a state:
+  /// past a layer the state crossed in a gap, the links on from it.
+  [[nodiscard]] GPUhdi() std::uint32_t targetsOf(const BoundParameters& state, PropagationDirection direction, follow::Target* targets, LayerID current) const
+  {
     const bool forward = direction == PropagationDirection::kForward;
-    const LayerID current = mGeometry->surface(state.surface).layer;
     const auto* offsets = forward ? mParameters->allOutLinkOffsets : mParameters->allInLinkOffsets;
     const auto* indices = forward ? mParameters->allOutLinkIndices : mParameters->allInLinkIndices;
     // The state's part of every link's crossing, once.
@@ -1346,12 +1460,23 @@ class FollowStage
   /// \a search(target, window, traversed) with the material the window
   /// crossed, whether it found a row there; a target
   /// without one crossed in a sensor is a hole, counted on the branch, past
-  /// the iteration's holes the pass ends. Whether a search found a row.
+  /// the iteration's holes the pass ends; one crossed in a gap, or too near a
+  /// sensor's edge to tell (the branch then `uncertain`), adds the targets
+  /// beyond it. Whether a search found a row.
   template <typename Observer, typename Search>
   [[nodiscard]] GPUhdi() GPUAlwaysInline() bool overTargets(Branch& branch, const TimeEstPS& box, PropagationDirection direction, const follow::Target* targets, std::uint32_t nTargets, const Observer& observe, const Search& search) const
   {
-    for (std::uint32_t t = 0; t < nTargets; ++t) {
-      const auto& target = targets[t];
+    // A target the state crosses in a gap, or may, adds the layers its own
+    // links lead to, from the same state, in order of distance: the track
+    // reaches them without a row on the gap's layer.
+    constexpr std::uint32_t kCapacity = 2U * follow::maxDegree<Det>;
+    follow::Target list[kCapacity];
+    std::uint32_t n = 0U;
+    for (; n < nTargets; ++n) {
+      list[n] = targets[n];
+    }
+    for (std::uint32_t t = 0; t < n; ++t) {
+      const follow::Target target = list[t];
       CandidateWindow window;
       Scalar reach[2]{};
       detail::StepMaterial traversed;
@@ -1362,11 +1487,32 @@ class FollowStage
       if (search(target, window, traversed)) {
         return true;
       }
-      const bool crossed = crossesSensor(branch.state, target, reach, direction);
+      bool certain = false;
+      const bool crossed = crossesSensor(branch.state, branch.factors, target, reach, traversed, direction, certain);
       observe.hole(target.layer, crossed);
       branch.crossed = branch.crossed || crossed;
-      if (crossed && ++branch.holes > mParameters->followHoles) {
+      if (crossed && certain && ++branch.holes > mParameters->followHoles) {
         return false;
+      }
+      branch.uncertain = branch.uncertain || (crossed && !certain);
+      if (!crossed || !certain) {
+        follow::Target more[follow::maxDegree<Det>];
+        const std::uint32_t m = targetsOf(branch.state, direction, more, target.layer);
+        for (std::uint32_t k = 0; k < m && n < kCapacity; ++k) {
+          bool listed = false;
+          for (std::uint32_t i = 0; i < n; ++i) {
+            listed = listed || list[i].layer == more[k].layer;
+          }
+          if (listed) {
+            continue;
+          }
+          std::uint32_t slot = n++;
+          while (slot > t + 1U && more[k].distance2 < list[slot - 1U].distance2) {
+            list[slot] = list[slot - 1U];
+            --slot;
+          }
+          list[slot] = more[k];
+        }
       }
     }
     return false;
@@ -1472,6 +1618,7 @@ class FollowStage
       if (passing == 0U) {
         return false;
       }
+      branch.stepX2X0 = traversed.nearerX2X0 + traversed.fartherX2X0;
       if (passing == 1U) {
         if constexpr (Group::kLanes > 1U) {
           child = follow::shared(group, child, firstLane);
@@ -1576,9 +1723,14 @@ class FollowStage
   /// bounds in \a direction: carried to each sensor listed near its nominal
   /// crossing, as far from it as the layer's envelope \a reach lets the
   /// crossing move; a curved sensor is tested on its tangent plane at the
-  /// crossing's angle.
-  [[nodiscard]] GPUhdi() GPUAlwaysInline() bool crossesSensor(const BoundParameters& state, const follow::Target& target, const Scalar* reach, PropagationDirection direction) const
+  /// crossing's angle. \a certain: whether a crossing lies inside its sensor
+  /// by n sigma of the state's covariance carried there with the \a traversed
+  /// material (`factors`); one the covariance cannot be carried to counts as
+  /// certain.
+  [[nodiscard]] GPUhdi() GPUAlwaysInline() bool crossesSensor(const BoundParameters& state, const CovarianceFactors& factors, const follow::Target& target, const Scalar* reach, const detail::StepMaterial& traversed, PropagationDirection direction, bool& certain) const
   {
+    certain = false;
+    const Scalar nSigma = o2::gpu::CAMath::Sqrt(mParameters->clusterChi2Max);
     // An inactive layer is never a hole, nor a crossing the unconfirmed drop reads (LayerSpec.h).
     if constexpr (Detector<Det>::inactiveLayers != 0U) {
       if (Detector<Det>::isInactiveLayer(target.layer)) {
@@ -1595,7 +1747,21 @@ class FollowStage
       const TrackingSurface plane = mGeometry->planeAt(static_cast<SensorID>(id), point);
       BoundParameters at = state;
       const auto result = propagate<Scalar>(propagator, at, from, plane, direction);
-      return result.status == PropagationStatus::kOk && !follow::beyondHalfTurn(curvature * result.pathLength);
+      if (result.status != PropagationStatus::kOk || follow::beyondHalfTurn(curvature * result.pathLength)) {
+        return false;
+      }
+      BoundParameters carried;
+      CovarianceFactors carriedFactors;
+      if (!follow::transportCandidate(mPropagator, *mGeometry, detail::GivenMaterial{traversed}, from, plane, direction, state, factors, carried, carriedFactors)) {
+        certain = true;
+        return true;
+      }
+      Scalar cov[kBoundCovSize]{};
+      covarianceFromFactors(carriedFactors, cov);
+      const Scalar margin0 = nSigma * o2::gpu::CAMath::Sqrt(cov[covIndex(kLoc0, kLoc0)]);
+      const Scalar margin1 = nSigma * o2::gpu::CAMath::Sqrt(cov[covIndex(kLoc1, kLoc1)]);
+      certain = certain || (o2::gpu::CAMath::Abs(carried.loc0()) <= plane.bounds.halfX - margin0 && o2::gpu::CAMath::Abs(carried.loc1()) <= plane.bounds.halfY - margin1);
+      return true;
     });
     countWork(WorkCounter::kFollowHoles, crossed ? 1U : 0U);
     return crossed;
