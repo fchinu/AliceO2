@@ -596,7 +596,8 @@ struct FlatTriplets {
   {
     TripletFitResult fit;
     bool isKinked = false;
-    if (!stage.testCandidate(contexts[pair.key - sourceBegin], pair.row, fit, isKinked)) {
+    typename Stage::GapRowMemo memo;
+    if (!stage.testCandidate(contexts[pair.key - sourceBegin], pair.row, memo, fit, isKinked)) {
       return false;
     }
     fits[k] = fit;
