@@ -275,6 +275,51 @@ struct PairScattering {
   Scalar sourceScale = 1.F;
 };
 
+/// What of `betweenScattering` the gap alone fixes for a source's span: the
+/// gap's Highland kick times its lever arm and the factor the source's term
+/// takes; \a empty where the span holds no material (no between term).
+struct GapScattering {
+  Scalar kickLever = 0.F;
+  Scalar sourceScale = 1.F;
+  bool empty = true;
+};
+
+/// The source's line from \a vertex: `g^2 = 1 + slope^2`, `p = pT g`
+/// (`betweenScattering`); for a source off the axis.
+[[nodiscard]] GPUhdi() GPUAlwaysInline() Scalar sourceLineFactor(const VertexSeed& vertex, const PairPoint& source)
+{
+  const Scalar slope = (source.z - vertex.z) / source.r;
+  return 1.F + (slope * slope);
+}
+
+/// `GapScattering` of \a gap for a source span \a sourceSpanX with Highland
+/// factor \a sourceHighland.
+[[nodiscard]] GPUhdi() GPUAlwaysInline() GapScattering gapScattering(const MaterialGap& gap, const PairCut& cut, Scalar sourceSpanX, Scalar sourceHighland)
+{
+  const Scalar lever = 1.F - (2.F * gap.m1) + gap.m2;
+  const Scalar spanX = sourceSpanX + gap.x;
+  if (!(spanX > 0.F)) {
+    return {};
+  }
+  const Scalar logSpan = logOf(spanX);
+  const Scalar highland = 1.F + (0.038F * (logSpan - cut.logBeta2));
+  const Scalar ratio = sourceHighland > 0.F && sourceSpanX > 0.F ? highland / sourceHighland : 1.F;
+  return {.kickLever = materialKick(gap.x, logSpan, cut.logBeta2) * lever, .sourceScale = ratio * ratio, .empty = false};
+}
+
+/// The pair's between term from its gap's part \a part and the source line's
+/// factor \a g2 (`sourceLineFactor`).
+[[nodiscard]] GPUhdi() GPUAlwaysInline() PairScattering pairBetween(const GapScattering& part, const PairCut& cut, Scalar g2, const PairPoint& source, const PairPoint& target)
+{
+  if (part.empty) {
+    return {};
+  }
+  const Scalar dx = target.x - source.x;
+  const Scalar dy = target.y - source.y;
+  const Scalar dz = target.z - source.z;
+  return {.between = part.kickLever * ((dx * dx) + (dy * dy) + (dz * dz)) * cut.invBetaMomentum2 / g2, .sourceScale = part.sourceScale};
+}
+
 /// `T = sum_p theta_p^2 (s_j - s_p)^2` over the link's gap between the source
 /// and the target (LinkMaterial.h), for the iteration's minimum pT: a kink
 /// there moves the target alone. With the gap's share of x at fraction f of
@@ -290,24 +335,8 @@ template <DetectorLayout Det>
   if (!(source.r > 0.F)) {
     return {};
   }
-  const Scalar slope = (source.z - vertex.z) / source.r;
-  const Scalar g2 = 1.F + (slope * slope);
   const auto& gap = material.gap(material.gapRowAt(link, from.phiBin, from.second), targetLayer, LinkMaterial<Det>::second(targetLayer, target.r, target.z));
-  const Scalar dx = target.x - source.x;
-  const Scalar dy = target.y - source.y;
-  const Scalar dz = target.z - source.z;
-  const Scalar lever = 1.F - (2.F * gap.m1) + gap.m2;
-  const Scalar spanX = sourceSpanX + gap.x;
-  if (!(spanX > 0.F)) {
-    return {};
-  }
-  const Scalar logSpan = logOf(spanX);
-  const Scalar highland = 1.F + (0.038F * (logSpan - cut.logBeta2));
-  const Scalar ratio = sourceHighland > 0.F && sourceSpanX > 0.F ? highland / sourceHighland : 1.F;
-  return {
-    .between = materialKick(gap.x, logSpan, cut.logBeta2) * lever * ((dx * dx) + (dy * dy) + (dz * dz)) * cut.invBetaMomentum2 / g2,
-    .sourceScale = ratio * ratio,
-  };
+  return pairBetween(gapScattering(gap, cut, sourceSpanX, sourceHighland), cut, sourceLineFactor(vertex, source), source, target);
 }
 
 /// The same, the source's Highland factor from its span.

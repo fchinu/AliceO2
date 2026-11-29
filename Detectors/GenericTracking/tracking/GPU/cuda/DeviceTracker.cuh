@@ -535,7 +535,8 @@ struct FlatTracklets {
     const Query& query = queries[((pair.key >> kQueryBits) * queriesPerSource) + (pair.key & ((1U << kQueryBits) - 1U))];
     const MeasurementView columns = stage.columns();
     const PairPoint target = pairPointAt(columns, pair.row);
-    return stage.testCandidate(source.context, source.vertices, source.between, query.context, query.hasIntervals ? query.intervals : nullptr, columns, pair.row, target);
+    typename Stage::BetweenMemo memos[Stage::kVertexCapacity];
+    return stage.testCandidate(source.context, source.vertices, memos, source.between, query.context, query.hasIntervals ? query.intervals : nullptr, columns, pair.row, target);
   }
   [[nodiscard]] GPUdi() Tracklet emit(std::uint32_t, const flat::CandidatePair& pair, std::uint32_t) const
   {
