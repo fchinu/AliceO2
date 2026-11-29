@@ -291,7 +291,11 @@ GPUhdi() GPUAlwaysInline() bool gapChangesSign(const PlanePoint<Solve>& one, con
 
 /// The crossing between two points whose gaps have opposite signs (or one is
 /// zero): bisection to \a tolerance in path or until no representable
-/// midpoint is left.
+/// midpoint is left, then the secant through the bracket's ends. Over a
+/// bracket that short the gap is linear to second order, so the secant's point
+/// lies on the plane to rounding (a start already on the plane stays there)
+/// instead of anywhere within the tolerance; it lies inside the bracket, which
+/// holds the crossing, so it keeps the tolerance.
 template <typename Solve>
 GPUhdi() PlanePoint<Solve> bisectGap(const PlaneSolve<Solve>& p, PlanePoint<Solve> below, PlanePoint<Solve> above, Solve tolerance)
 {
@@ -308,6 +312,12 @@ GPUhdi() PlanePoint<Solve> bisectGap(const PlaneSolve<Solve>& p, PlanePoint<Solv
     }
     const PlanePoint<Solve> q = planePointAt(p, middle);
     (q.gap <= Solve{0} ? below : above) = q;
+  }
+  if (below.gap < Solve{0} && above.gap > Solve{0}) {
+    const Solve secant = below.path - (below.gap * (above.path - below.path) / (above.gap - below.gap));
+    if (secant > Math::Min(below.path, above.path) && secant < Math::Max(below.path, above.path)) {
+      return planePointAt(p, secant);
+    }
   }
   return Math::Abs(below.gap) <= Math::Abs(above.gap) ? below : above;
 }
