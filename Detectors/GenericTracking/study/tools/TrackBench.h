@@ -368,6 +368,7 @@ inline void printWork(const WorkCounts& work, std::uint32_t iteration)
     std::cout << std::format("  work, iteration {}, inactive layers: {} rows taken by a walk's tail\n", iteration, at(kFollowInactiveTail));
   }
   std::cout << std::format("  work, iteration {}, longitudinal tests: {} refused by the bound before the arcs, {} of them wrongly\n", iteration, at(kPairLongitudinalRefused), at(kPairLongitudinalRefusedWrong));
+  std::cout << std::format("  work, iteration {}, triplet tries: {} refused by the path's length, {} kinked retries ({} refused by curvature), {} refits at their own momentum\n", iteration, at(kTripletPathRefused), at(kTripletRetries), at(kTripletRetryCurvature), at(kTripletOwnRefits));
   if (at(kTrackletShape) != 0U || at(kTripletShape) != 0U) {
     std::cout << std::format("  work, iteration {}, shapes: {} tracklet candidates and {} thirds refused\n", iteration, at(kTrackletShape), at(kTripletShape));
   }

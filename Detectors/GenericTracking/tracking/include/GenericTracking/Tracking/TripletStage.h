@@ -197,6 +197,7 @@ class TripletStage
     const LayerID targetLayer = mParameters->linkTargets[mTracklets.link[candidateIndex]];
     const auto suffix = measurementSuffix(mPaths, *mSources, mParameters->roadEndLayers, targetLayer, mTracklets.target[candidateIndex]);
     if (suffix == 0U || context.prefix + 1U + suffix < mPaths.minClusters) {
+      countWork(WorkCounter::kTripletPathRefused);
       return false;
     }
     const auto third = timedPointAt(mFrame->measurements(), mTracklets.target[candidateIndex]);

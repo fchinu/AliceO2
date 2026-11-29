@@ -307,6 +307,7 @@ template <DetectorLayout Det>
   if (!(own < nominal.invBetaMomentum2)) {
     return true;
   }
+  countWork(WorkCounter::kTripletOwnRefits);
   PairCut cut = nominal;
   cut.invBetaMomentum2 = own;
   cut.logBeta2 = logOf(momentum * momentum / ((momentum * momentum) + nominal.mass2));
@@ -326,6 +327,9 @@ template <DetectorLayout Det>
 {
   if (!tripletCurvatureCompatible(parameters, material, chords, first.point, middle.point, third.point, middleScale)) {
     countWork(WorkCounter::kTripletCurvature);
+    if (middleScale != 1.F) {
+      countWork(WorkCounter::kTripletRetryCurvature);
+    }
     return false;
   }
   countWork(WorkCounter::kTripletFits);
@@ -383,6 +387,7 @@ template <DetectorLayout Det>
   if (!(parameters.graphKinkScale2 > 1.F)) {
     return false;
   }
+  countWork(WorkCounter::kTripletRetries);
   if (!detail::tripletSpatiallyCompatible(parameters, material, first, middle, third, chords, parameters.graphKinkScale2, fit, terms, made, valid)) {
     return false;
   }

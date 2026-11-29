@@ -51,6 +51,10 @@ enum class WorkCounter : std::uint8_t {
   kTripletOwnMomentum,  ///< rejected by the fit's chi2 with the scattering at the triplet's own momentum
   kTripletKinked,       ///< kept only with the kink allowance (counted in the rejections above as well, once each)
   kTripletFitNS,        ///< time inside the fit
+  kTripletPathRefused,  ///< second tracklets refused by the path's length before any cut
+  kTripletRetries,      ///< second tries with the kink allowance (after a nominal refusal)
+  kTripletRetryCurvature, ///< of them, refused by the curvature test
+  kTripletOwnRefits,    ///< refits at the triplet's own momentum (stiffer than pT_min)
   kNeighbourTriplets,   ///< triplets visited
   kNeighbourCandidates, ///< triplets ending on their first tracklet
   kNeighbourBothKinked, ///< of them, both triplets kinked: never neighbours
