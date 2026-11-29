@@ -94,8 +94,6 @@ struct Choice {
 /// candidates), the row and its place among the track's rows; the row
 /// `kNone` for the track's fit without one, its candidate's first record.
 struct RowCandidate {
-  // As for MeasurementT: an SoA element proxy holds references.
-  // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members)
   template <template <class> class C>
   struct RecordT {
     MEMLAYOUT_APPLY(RecordT, element, row, at)
@@ -103,7 +101,6 @@ struct RowCandidate {
     C<std::uint32_t> row;
     C<std::uint8_t> at;
   };
-  // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 };
 
 /// \a rows (\a count of them) refitted with a budget of the track's own

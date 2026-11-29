@@ -82,7 +82,6 @@ struct ThreadBlock {
   }
 };
 
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 thread_local ThreadBlock tBlock;
 
 } // namespace

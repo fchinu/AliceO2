@@ -115,7 +115,6 @@ struct PartnerClaim {
 
 /// The device's claims (DeviceTracker): `PartnerClaim`s as columns.
 struct PartnerClaimColumns {
-  // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members)
   template <template <class> class C>
   struct RecordT {
     MEMLAYOUT_APPLY(RecordT, track, row, path)
@@ -123,7 +122,6 @@ struct PartnerClaimColumns {
     C<std::uint32_t> row;
     C<Scalar> path;
   };
-  // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 };
 
 /// A track's proposal of an overlap partner (`ProposePartners`): the track
@@ -132,8 +130,6 @@ struct PartnerClaimColumns {
 /// orders the partners on one side of a row, its row's position among the
 /// track's rows and whether it lies after that row.
 struct PartnerProposal {
-  // As for MeasurementT: an SoA element proxy holds references.
-  // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members)
   template <template <class> class C>
   struct RecordT {
     MEMLAYOUT_APPLY(RecordT, track, row, surface, chi2, path, layerRow, ahead)
@@ -145,7 +141,6 @@ struct PartnerProposal {
     C<std::uint8_t> layerRow;
     C<std::uint8_t> ahead;
   };
-  // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 };
 
 namespace overlap

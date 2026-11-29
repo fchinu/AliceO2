@@ -185,7 +185,6 @@ inline void countLinkWork(std::uint32_t link, LinkCounter counter, std::uint64_t
 namespace detail
 {
 /// Whether the calling thread's grid queries are the follow's.
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 inline thread_local bool tFollowGrid = false;
 } // namespace detail
 

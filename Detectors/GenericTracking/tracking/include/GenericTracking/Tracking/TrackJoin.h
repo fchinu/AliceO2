@@ -93,8 +93,6 @@ struct Choice {
 /// A piece's pair past the tests without a fit (`Find`): the piece (from the
 /// iteration's first), its partner, and whether the piece is the inner track.
 struct PairCandidate {
-  // As for MeasurementT: an SoA element proxy holds references.
-  // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members)
   template <template <class> class C>
   struct RecordT {
     MEMLAYOUT_APPLY(RecordT, piece, partner, pieceInner)
@@ -102,7 +100,6 @@ struct PairCandidate {
     C<std::uint32_t> partner;
     C<std::uint8_t> pieceInner;
   };
-  // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 };
 
 /// The layers one link, or two, of the layout reach from \a layer in

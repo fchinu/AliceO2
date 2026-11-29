@@ -69,8 +69,6 @@ namespace o2::gtrk
 
 /// One entry of a `DaughterTable`.
 struct DaughterEntry {
-  // As for MeasurementT: an SoA element proxy holds references.
-  // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members)
   template <template <class> class C>
   struct RecordT {
     MEMLAYOUT_APPLY(RecordT, track, species, state, chi2, ndf, status, failedPass, failedMeasurement, mixture)
@@ -84,7 +82,6 @@ struct DaughterEntry {
     C<std::int16_t> failedMeasurement;
     C<std::int32_t> mixture; ///< its index in the mixtures, -1 for another species than the electron
   };
-  // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 };
 
 /// The timeframe's (track, species) refits (see the file's comment).

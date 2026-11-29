@@ -59,8 +59,6 @@ struct ClusterList {
 /// road takes instead of running that pass again, and runs only the inward one.
 template <std::size_t K>
 struct SelectionRecordOf {
-  // As for MeasurementT: an SoA element proxy holds references.
-  // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members)
   template <template <class> class C>
   struct RecordT {
     MEMLAYOUT_APPLY(RecordT, clusters, count, chi2, kinks, outwardState)
@@ -70,7 +68,6 @@ struct SelectionRecordOf {
     C<std::uint8_t> kinks;           ///< the outward pass's
     C<BoundTrackState> outwardState; ///< the outward pass's, on the outermost surface
   };
-  // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 };
 
 /// Row \a row of \a frame as a fit reads it: only the nine columns it uses

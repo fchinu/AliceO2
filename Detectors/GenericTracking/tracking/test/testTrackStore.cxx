@@ -47,14 +47,12 @@ constexpr std::uint32_t kClusters = Store::kMaxClusters;
 /// A matching step's record, as another component would add: per committed
 /// track, any number of hits of its detector with their chi2.
 struct ToyMatch {
-  // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members)
   template <template <class> class C>
   struct RecordT {
     MEMLAYOUT_APPLY(RecordT, hit, chi2)
     C<std::uint32_t> hit;
     C<float> chi2;
   };
-  // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 };
 
 /// body(i) for i below n, in order.

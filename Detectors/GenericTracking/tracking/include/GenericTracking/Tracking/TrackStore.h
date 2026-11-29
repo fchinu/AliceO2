@@ -82,8 +82,6 @@ inline constexpr SourceID kOwnRows = 0U;
 
 /// One reference of a committed track.
 struct TrackReference {
-  // As for MeasurementT: an SoA element proxy holds references.
-  // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members)
   template <template <class> class C>
   struct RecordT {
     MEMLAYOUT_APPLY(RecordT, row, source, role)
@@ -91,7 +89,6 @@ struct TrackReference {
     C<SourceID> source;
     C<std::uint8_t> role; ///< ReferenceRole bits
   };
-  // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 };
 
 /// A committed track's records in a track table: [first, first + count).
@@ -213,8 +210,6 @@ class TrackTable final : public detail::TrackTableBase
 /// A committed track's own fields: `TrackOf`'s without its rows and their
 /// count, which are its references and their range.
 struct CommittedTrack {
-  // As for MeasurementT: an SoA element proxy holds references.
-  // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members)
   template <template <class> class C>
   struct RecordT {
     MEMLAYOUT_APPLY(RecordT, state, outwardState, timePS, widthPS, chi2, outwardChi2, ndf, status, iteration, addedOutward, addedInward, kinks, kinkCluster)
@@ -232,7 +227,6 @@ struct CommittedTrack {
     C<std::uint8_t> kinks;       ///< the inward pass's
     C<std::uint8_t> kinkCluster; ///< its last kink's position among its layer rows; kNoKink without
   };
-  // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
   static constexpr std::uint8_t kNoKink = 0xFFU;
 };
 

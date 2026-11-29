@@ -50,8 +50,6 @@ namespace o2::gtrk
 /// detector's longest chain.
 template <std::size_t K>
 struct TrackOf {
-  // As for MeasurementT: an SoA element proxy holds references.
-  // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members)
   template <template <class> class C>
   struct RecordT {
     MEMLAYOUT_APPLY(RecordT, state, outwardState, timePS, widthPS, chi2, outwardChi2, ndf, status, clusters, count, iteration, addedOutward, addedInward, kinks, kinkCluster)
@@ -72,7 +70,6 @@ struct TrackOf {
     C<std::uint8_t> kinkCluster; ///< its last kink's position in `clusters`; kNoKink without
   };
   static constexpr std::uint8_t kNoKink = 0xFFU;
-  // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 };
 
 /// A track's time box: the intersection of its \a count rows' boxes, not
