@@ -89,7 +89,7 @@ template <typename Spec, std::size_t N>
 [[nodiscard]] constexpr std::array<PlacedLayerSpec, N> placedLayers(const std::array<Spec, N>& specs)
 {
   std::array<PlacedLayerSpec, N> layers{};
-  for (std::size_t i = 0; i < N; ++i) {
+  for (std::uint32_t i = 0; i < specs.size(); ++i) {
     layers[i] = {.sensorCount = specs[i].nSensors(), .sensor = specs[i].sensor};
   }
   return layers;

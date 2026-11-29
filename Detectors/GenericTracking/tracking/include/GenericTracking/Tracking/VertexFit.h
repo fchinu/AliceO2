@@ -125,7 +125,7 @@ template <typename T>
 }
 
 /// The measurements' precision: their states are floats.
-inline constexpr double kMeasurementPrecision = std::numeric_limits<Scalar>::epsilon();
+inline constexpr double kMeasurementPrecision = static_cast<double>(std::numeric_limits<Scalar>::epsilon());
 
 /// An input \a value's rounding squared, (epsilon_float value)^2: times
 /// its weight, its share of the inputs' resolution R (`minimiseFrozen`).
@@ -161,7 +161,7 @@ template <typename S>
   }
   m.plane = plane;
   for (std::uint32_t r = 0; r < 5; ++r) {
-    m.value[r] = state.par[r];
+    m.value[r] = static_cast<S>(state.par[r]);
   }
   if (logDet != nullptr) {
     *logDet = static_cast<double>(llt.logDeterminant());

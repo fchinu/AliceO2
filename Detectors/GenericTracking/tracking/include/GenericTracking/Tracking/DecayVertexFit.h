@@ -211,9 +211,9 @@ struct HelixApproach {
   };
   const auto circleOf = [](const StartEntry& entry) {
     const auto position = positionOf(*entry.state, *entry.surface);
-    const double phi = entry.state->phi();
-    const double theta = entry.state->theta();
-    const double rho = entry.propagator->curvature(entry.state->qOverP(), sinOf(theta));
+    const double phi = static_cast<double>(entry.state->phi());
+    const double theta = static_cast<double>(entry.state->theta());
+    const double rho = entry.propagator->curvature(static_cast<ExactScalar>(entry.state->qOverP()), sinOf(theta));
     return Circle{.cx = position[0] - (sinOf(phi) / rho), .cy = position[1] + (cosOf(phi) / rho), .radius = 1. / o2::gpu::CAMath::Abs(rho), .rho = rho, .px = position[0], .py = position[1], .pz = position[2], .cotTheta = cosOf(theta) / sinOf(theta)};
   };
   const auto one = circleOf(a);
@@ -288,7 +288,7 @@ struct HelixApproach {
 /// A state's direction (unit).
 [[nodiscard]] GPUhdi() Vec3D directionOf(const BoundTrackState& state)
 {
-  return momentumOf<double>(state.phi(), state.theta(), 1., 1.).vector;
+  return momentumOf<double>(static_cast<double>(state.phi()), static_cast<double>(state.theta()), 1., 1.).vector;
 }
 
 /// Each vertex's start, the deepest first, from its entries -- its daughters,
@@ -324,7 +324,7 @@ struct HelixApproach {
       for (std::uint32_t i = 0; i < count; ++i) {
         if (topology.under(i, child)) {
           const auto& state = daughters[i].innermost;
-          sum.add(momentumOf<double>(state.phi(), state.theta(), state.qOverP(), numeratorOf(daughters[i].charge())).vector);
+          sum.add(momentumOf<double>(static_cast<double>(state.phi()), static_cast<double>(state.theta()), static_cast<double>(state.qOverP()), numeratorOf(daughters[i].charge())).vector);
           charge += daughters[i].charge();
           field = daughters[i].neutral ? field : &daughters[i];
         }
@@ -1142,8 +1142,8 @@ class DecayVertexFitter
             if (!loss.ok) {
               return VertexFitStatus::kStopped;
             }
-            scale = loss.momentumScale;
-            straggling[j] = loss.varQOverP;
+            scale = static_cast<M>(loss.momentumScale);
+            straggling[j] = static_cast<M>(loss.varQOverP);
           }
           chain.loss[j] = scale;
           previousLayer = plane.layer;
@@ -1277,13 +1277,13 @@ class DecayVertexFitter
     for (std::uint32_t i = 0; i < mCount; ++i) {
       const auto& daughter = mDaughters[i];
       if (daughter.unmeasured) {
-        mResult->carried[i] = {daughter.innermost.phi(), daughter.innermost.theta(), daughter.innermost.qOverP()};
+        mResult->carried[i] = {static_cast<double>(daughter.innermost.phi()), static_cast<double>(daughter.innermost.theta()), static_cast<double>(daughter.innermost.qOverP())};
         continue;
       }
       const auto first = 3U * static_cast<std::uint32_t>(mTopology.vertexOfDaughter(i)); // its vertex's first coordinate
       const auto plane = detail::hypothesis::perigeePlaneOf(daughter.propagator, daughter.innermost, daughter.surface, static_cast<Scalar>(at[first]), static_cast<Scalar>(at[first + 1]));
       BoundTrackState state = daughter.innermost;
-      mResult->carryX2X0[i] = detail::hypothesis::segmentRadiation(daughter.propagator, mMaterial, daughter.innermost, daughter.surface, plane);
+      mResult->carryX2X0[i] = static_cast<double>(detail::hypothesis::segmentRadiation(daughter.propagator, mMaterial, daughter.innermost, daughter.surface, plane));
       if (daughter.mixture.size > 0) {
         // The electron: its mixture branched by the segment's radiation, every
         // component carried, the collapse on the plane.
@@ -1311,10 +1311,10 @@ class DecayVertexFitter
       } else if (const auto status = vertex_fit_detail::carriedMeasurement(daughter.propagator, mMaterial, daughter.surface, plane, state, mSpace.measurements[i]); status != VertexFitStatus::kOk) {
         return status;
       }
-      mResult->carried[i] = {state.phi(), state.theta(), state.qOverP()};
+      mResult->carried[i] = {static_cast<double>(state.phi()), static_cast<double>(state.theta()), static_cast<double>(state.qOverP())};
       for (std::int32_t r = 0; r < 3; ++r) {
         for (std::int32_t c = 0; c <= r; ++c) {
-          mResult->carriedCovariance[i][static_cast<std::uint32_t>(covIndex(r, c))] = state.covAt(r + 2, c + 2);
+          mResult->carriedCovariance[i][static_cast<std::uint32_t>(covIndex(r, c))] = static_cast<double>(state.covAt(r + 2, c + 2));
         }
       }
     }

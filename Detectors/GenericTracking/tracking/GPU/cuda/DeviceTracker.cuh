@@ -1247,7 +1247,7 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
       // Each fitted with its partners, taking that fit, and back into the chunks.
       const FitWithPartners<Det, true> fit{.parameters = std::as_const(mParameters).data(), .frame = mFrame.data(), .geometry = mGeometry.data(), .propagator = mPropagator, .tracks = all.view(), .listed = std::as_const(listed).data(), .offsets = std::as_const(offsets).data(), .rows = rows.data(), .paths = paths.data(), .fresh = nullptr, .layerRowOf = layerRowOf.data(), .merged = merged.data(), .mergedRow = mergedRow.data(), .kept = kept.data()};
       algorithms::forEach(*mRuntime, mStream, listedCount, fit);
-      mTrackChunks.scatter(all, 0U, mTrackChunks.chunks().size(), mStream);
+      mTrackChunks.scatter(all, 0U, static_cast<std::uint32_t>(mTrackChunks.chunks().size()), mStream);
       algorithms::forEach(*mRuntime, mStream, listedCount, tracker_detail::ReleaseRows{std::as_const(kept).data(), std::as_const(offsets).data(), std::as_const(rows).data(), mUsed.data()});
       // The kept ones' partners, for the store (`downloadPartners`).
       std::vector<Index> hostListed(listedCount);
@@ -2094,7 +2094,7 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
     DeviceSpan<Scalar> heldPaths;
     DeviceSpan<Index> heldBegin;
     DeviceSpan<Index> heldEnd;
-    const std::size_t heldSize = std::max<std::size_t>(heldCount, 1U);
+    const Index heldSize = std::max<Index>(heldCount, 1U);
     if (!held.allocate(mArena, heldSize) || !heldOrder.allocate(mArena, heldSize) || !heldSorted.allocate(mArena, heldSize) || !heldTracks.allocate(mArena, heldSize) || !heldRows.allocate(mArena, heldSize) || !heldPaths.allocate(mArena, heldSize) || !heldBegin.allocate(mArena, n) || !heldEnd.allocate(mArena, n)) {
       return StageStatus::kOutOfMemory;
     }
@@ -2425,7 +2425,6 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
   /// replace the chunks as one.
   [[nodiscard]] StageStatus followEarlier(std::uint32_t successor, const DeviceColumns<TrackRecord::template RecordT>& tracks, Index trackCount, DeviceSpan<std::uint8_t>& working, DeviceSpan<Index>& slots, Index rows, const DeviceColumns<TrackRecord::template RecordT>* gathered)
   {
-    const IterationParameters<Det>& host = mHostParameters[successor];
     const auto earlier = mTrackChunks.rows();
     const Index total = earlier + trackCount;
     DeviceColumns<TrackRecord::template RecordT> all;

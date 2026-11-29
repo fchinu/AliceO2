@@ -41,7 +41,7 @@ template <typename From, typename To>
 GPUhdi() void copyN(const From* from, std::size_t n, To* to)
 {
   for (std::size_t i = 0; i < n; ++i) {
-    to[i] = from[i];
+    to[i] = static_cast<To>(from[i]);
   }
 }
 template <typename T, typename V>
@@ -189,9 +189,9 @@ template <std::int32_t N, typename T>
 [[nodiscard]] GPUhdi() bool crossToPlane(const FreeState<N, T>& from, const TrackingSurface& plane, double fieldScale, FreeState<N, T>& to, std::array<Dual<N, T>, 2>& local)
 {
   using D = Dual<N, T>;
-  const T nx = plane.normal[0];
-  const T ny = plane.normal[1];
-  const T nz = plane.normal[2];
+  const T nx = static_cast<T>(plane.normal[0]);
+  const T ny = static_cast<T>(plane.normal[1]);
+  const T nz = static_cast<T>(plane.normal[2]);
   const D& phi = from[3];
   const D& theta = from[4];
   const D sinTheta = sinOf(theta);

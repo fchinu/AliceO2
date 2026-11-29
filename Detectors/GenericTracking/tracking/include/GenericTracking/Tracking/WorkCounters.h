@@ -258,6 +258,13 @@ class WorkTimer
 {
  public:
   GPUhdi() GPUAlwaysInline() explicit WorkTimer(WorkCounter /*counter*/) {}
+  WorkTimer(const WorkTimer&) = delete;
+  WorkTimer& operator=(const WorkTimer&) = delete;
+  WorkTimer(WorkTimer&&) = delete;
+  WorkTimer& operator=(WorkTimer&&) = delete;
+  // User-provided, as the counting timer's: nvcc reports a scope's timer of a
+  // trivially destructible type as a variable never referenced.
+  GPUhdi() GPUAlwaysInline() ~WorkTimer() {} // NOLINT(modernize-use-equals-default)
 };
 
 #endif

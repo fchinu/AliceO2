@@ -33,9 +33,8 @@ endfunction()
 
 # gtrk_device_target(<target> <CUDA|HIP> <SHARED|OBJECT> [<exported symbol pattern>...]):
 # a library of device code for one backend. The CUDA runtime is the shared
-# one, so every library of a process talks to the same runtime state;
-# cross-execution-space calls are errors. A shared library exports only its
-# entries.
+# one, so every library of a process talks to the same runtime state. A
+# shared library exports only its entries.
 set(GTRK_DEVICE_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/cuda" CACHE INTERNAL "")
 function(gtrk_device_target target backend type)
   # The device headers next to the CUDA sources: a hipified .hip lives in the
@@ -60,7 +59,6 @@ function(gtrk_device_target target backend type)
   endif()
   if(backend STREQUAL "CUDA")
     set_target_properties(${target} PROPERTIES CUDA_RUNTIME_LIBRARY Shared)
-    target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Werror=cross-execution-space-call>)
   else()
     # FindO2GPU compiles HIP with -ffast-math outside the deterministic mode,
     # and that includes -ffinite-math-only: comparisons with an infinite

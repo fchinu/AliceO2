@@ -96,8 +96,15 @@ function(gtrk_strict_warnings root)
   # warning option is itself an error. Clang knows -Wdouble-promotion and
   # -Wfloat-equal but reads them more broadly (every float-to-double
   # initialisation, every defaulted operator== on a struct with float members);
-  # GCC's reading is the one meant.
+  # for the host, GCC's reading is the one meant.
   set(GTRK_GCC_WARNINGS -Wdouble-promotion -Wfloat-equal -Wduplicated-cond -Wduplicated-branches -Wlogical-op -Wuseless-cast)
+  # The device code. The HIP units compile with Clang and take the same set,
+  # with Clang's broader -Wdouble-promotion and -Wfloat-equal: every implicit
+  # float-to-double conversion there is FP64 work on GPUs that run it at a
+  # fraction of the FP32 rate, so a deliberate one is written as a cast. nvcc
+  # makes its own warnings errors; the host compiler is not given the set
+  # there, as it would read nvcc's generated host code, not ours.
+  set(GTRK_HIP_WARNINGS ${GTRK_WARNINGS} -Wdouble-promotion -Wfloat-equal)
   gtrk_targets(${root} targets)
   foreach(target IN LISTS targets)
     get_target_property(type ${target} TYPE)
@@ -105,7 +112,8 @@ function(gtrk_strict_warnings root)
       continue()
     endif()
     target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${GTRK_WARNINGS}>"
-                                             "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:${GTRK_GCC_WARNINGS}>")
+                                             "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:${GTRK_GCC_WARNINGS}>"
+                                             "$<$<COMPILE_LANGUAGE:HIP>:${GTRK_HIP_WARNINGS}>" "$<$<COMPILE_LANGUAGE:CUDA>:-Werror=all-warnings>")
     gtrk_foreign_includes(${target} ${root} includes)
     if(includes)
       target_include_directories(${target} SYSTEM PRIVATE ${includes})
