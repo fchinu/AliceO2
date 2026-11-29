@@ -440,11 +440,17 @@ class TrackletStage
 
   /// The source of \a sourceElement in \a source and its vertices in
   /// \a cachedVertices (`kVertexCapacity` of them): false when it has no
-  /// query -- held exclusively by an earlier track, outside the slice's gate,
-  /// or with no vertex to pair through.
+  /// query -- on a layer without out-links in the iteration, held
+  /// exclusively by an earlier track, outside the slice's gate, or with no
+  /// vertex to pair through.
   [[nodiscard]] GPUhdi() GPUAlwaysInline() bool prepare(Index sourceElement, SourceContext& source, CompatibleVertex* cachedVertices) const
   {
     source.at = mSources->row(sourceElement);
+    // A layer this iteration links nowhere from makes no query: nothing of
+    // the row is read.
+    if (mParameters->outLinkOffsets[source.at.layer] == mParameters->outLinkOffsets[source.at.layer + 1U]) {
+      return false;
+    }
     // A row an earlier iteration's track holds exclusively is on no road of
     // this one; a shared one may still be.
     if (mUsed[source.at.row] == kExclusive) {
@@ -477,8 +483,9 @@ class TrackletStage
         break;
       }
       Scalar spanX = 0.F;
-      const Scalar scattering = sourceScattering<Det>(*mParameters->material, mParameters->pairCut, vertex, source.at.layer, source.point, source.phi, spanX);
-      const Scalar highland = spanX > 0.F ? 1.F + (0.038F * (logOf(spanX) - mParameters->pairCut.logBeta2)) : 0.F;
+      Scalar logSpan = 0.F;
+      const Scalar scattering = sourceScattering<Det>(*mParameters->material, mParameters->pairCut, vertex, source.at.layer, source.point, source.phi, spanX, logSpan);
+      const Scalar highland = spanX > 0.F ? 1.F + (0.038F * (logSpan - mParameters->pairCut.logBeta2)) : 0.F;
       cachedVertices[source.cachedCount] = {.vertexIndex = i, .scattering = scattering, .spanX = spanX, .highland = highland};
       ++source.cachedCount;
     }
@@ -725,8 +732,9 @@ class TrackletStage
           continue;
         }
         Scalar spanX = 0.F;
-        const Scalar scattering = sourceScattering<Det>(*mParameters->material, mParameters->pairCut, vertex, sourceLayer, source, atan2Of(source.y, source.x), spanX);
-        if (compatible(vertex, scattering, spanX, spanX > 0.F ? 1.F + (0.038F * (logOf(spanX) - mParameters->pairCut.logBeta2)) : 0.F)) {
+        Scalar logSpan = 0.F;
+        const Scalar scattering = sourceScattering<Det>(*mParameters->material, mParameters->pairCut, vertex, sourceLayer, source, atan2Of(source.y, source.x), spanX, logSpan);
+        if (compatible(vertex, scattering, spanX, spanX > 0.F ? 1.F + (0.038F * (logSpan - mParameters->pairCut.logBeta2)) : 0.F)) {
           return true;
         }
       }

@@ -191,11 +191,13 @@ template <typename Columns>
 /// layer radially, a disc along z.
 /// \a sourcePhi: the source's azimuth, its measurement's. Highland's
 /// logarithm is the span's from the vertex through the source, its x/X0 in
-/// \a spanX: a pair adds its gap to it (`betweenScattering`).
+/// \a spanX (a pair adds its gap to it, `betweenScattering`) and the
+/// logarithm in \a logSpan, 0 where the span has no material.
 template <DetectorLayout Det>
-[[nodiscard]] GPUhdi() GPUAlwaysInline() Scalar sourceScattering(const LinkMaterial<Det>& material, const PairCut& cut, const VertexSeed& vertex, LayerID sourceLayer, const PairPoint& source, Scalar sourcePhi, Scalar& spanX)
+[[nodiscard]] GPUhdi() GPUAlwaysInline() Scalar sourceScattering(const LinkMaterial<Det>& material, const PairCut& cut, const VertexSeed& vertex, LayerID sourceLayer, const PairPoint& source, Scalar sourcePhi, Scalar& spanX, Scalar& logSpan)
 {
   spanX = 0.F;
+  logSpan = 0.F;
   if (!(source.r > 0.F)) {
     return 0.F;
   }
@@ -213,8 +215,16 @@ template <DetectorLayout Det>
   if (!(spanX > 0.F)) {
     return 0.F;
   }
-  const Scalar logSpan = logOf(spanX);
+  logSpan = logOf(spanX);
   return source.r * source.r * cut.invBetaMomentum2 * ((materialKick(gapX, logSpan, cut.logBeta2) * gap.m2) + materialKick(nodeX, logSpan, cut.logBeta2));
+}
+
+/// The same without the logarithm.
+template <DetectorLayout Det>
+[[nodiscard]] GPUhdi() GPUAlwaysInline() Scalar sourceScattering(const LinkMaterial<Det>& material, const PairCut& cut, const VertexSeed& vertex, LayerID sourceLayer, const PairPoint& source, Scalar sourcePhi, Scalar& spanX)
+{
+  Scalar logSpan = 0.F;
+  return sourceScattering(material, cut, vertex, sourceLayer, source, sourcePhi, spanX, logSpan);
 }
 
 /// The same without the span, the azimuth from the point.
