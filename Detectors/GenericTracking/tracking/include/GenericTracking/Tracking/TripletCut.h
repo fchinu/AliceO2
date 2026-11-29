@@ -327,7 +327,8 @@ template <DetectorLayout Det>
 {
   if (!tripletCurvatureCompatible(parameters, material, chords, first.point, middle.point, third.point, middleScale)) {
     countWork(WorkCounter::kTripletCurvature);
-    if (middleScale != 1.F) {
+    // A retry takes the kink allowance, always above 1.
+    if (middleScale > 1.F) {
       countWork(WorkCounter::kTripletRetryCurvature);
     }
     return false;
