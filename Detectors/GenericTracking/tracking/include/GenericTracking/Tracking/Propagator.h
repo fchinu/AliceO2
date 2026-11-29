@@ -182,6 +182,272 @@ GPUhdi() GPUAlwaysInline() T offCentreSquared(const TrackingSurface& to, const T
   return (loc[0] * loc[0]) + (loc[1] * loc[1]);
 }
 
+/// The quantities the plane solve fixes before it picks a path: the start's
+/// offset from the target's origin, its direction, the transverse curvature,
+/// and the target's stored normal, all in the solve's type.
+template <typename Solve>
+struct PlaneSolve {
+  Solve fromTarget[3];
+  Solve normal[3];
+  Solve sinPhi;
+  Solve cosPhi;
+  Solve sinTheta;
+  Solve cosTheta;
+  Solve kappa;
+};
+
+/// The helix at one path length and its gap: the distance from the target's
+/// plane along the stored normal (times |n|), zero at a crossing.
+template <typename Solve>
+struct PlanePoint {
+  Solve path = Solve{0};
+  Solve psi = Solve{0};
+  Solve dxy[2] = {};
+  Solve turnSin = Solve{0};
+  Solve turnCos = Solve{1};
+  Solve gap = Solve{0};
+  /// n . d, the gap's derivative in path length: the incidence.
+  Solve slope = Solve{0};
+};
+
+/// The gap and its slope at a point whose displacement and turn are filled in.
+template <typename Solve>
+GPUhdi() GPUAlwaysInline() void fillGap(const PlaneSolve<Solve>& p, PlanePoint<Solve>& q)
+{
+  const Solve delta[3] = {q.dxy[0], q.dxy[1], q.path * p.cosTheta};
+  q.gap = Solve{0};
+  for (std::int32_t i = 0; i < 3; ++i) {
+    q.gap += p.normal[i] * (p.fromTarget[i] + delta[i]);
+  }
+  const Solve cosArrival = (p.cosPhi * q.turnCos) - (p.sinPhi * q.turnSin);
+  const Solve sinArrival = (p.sinPhi * q.turnCos) + (p.cosPhi * q.turnSin);
+  q.slope = (p.sinTheta * ((p.normal[0] * cosArrival) + (p.normal[1] * sinArrival))) + (p.normal[2] * p.cosTheta);
+}
+
+/// The helix at path length \a path, written as the disc solve writes it.
+template <typename Solve>
+GPUhdi() GPUAlwaysInline() PlanePoint<Solve> planePointAt(const PlaneSolve<Solve>& p, Solve path)
+{
+  PlanePoint<Solve> q;
+  q.path = path;
+  const Solve ell = path * p.sinTheta;
+  q.psi = p.kappa * ell;
+  auto sA = Solve{0};
+  auto sB = Solve{0};
+  sincVersine(q.psi, sA, sB);
+  q.dxy[0] = ell * ((p.cosPhi * sA) - (p.sinPhi * sB));
+  q.dxy[1] = ell * ((p.sinPhi * sA) + (p.cosPhi * sB));
+  q.turnSin = q.psi * sA;
+  q.turnCos = Solve{1} - (q.psi * sB);
+  fillGap(p, q);
+  return q;
+}
+
+/// The solve's budget along the path, 1e-6 cm (`propagate`'s headroom). The
+/// helix moves at unit speed, so it bounds the error of the point as well.
+inline constexpr double kPlaneSolveBudget = 1e-6;
+
+/// Finite once narrowed to the stored float, and in the requested direction:
+/// the condition the barrel solve's first root is kept on.
+template <typename Solve>
+GPUhdi() GPUAlwaysInline() bool usableCrossing(const PlanePoint<Solve>& q, PropagationDirection dir)
+{
+  return isFiniteOf(static_cast<Scalar>(q.path)) && q.path * static_cast<Solve>(static_cast<std::int32_t>(dir)) >= Solve{0};
+}
+
+/// Whether the incidence n . d vanishes anywhere for a turn in [-\a turn,
+/// \a turn]. Its transverse part sin(theta) (A cos psi + B sin psi), with A and
+/// B the transverse normal along the start's direction and its left normal, is
+/// extremal at the interval's ends, or at psi = alpha where A >= |n_t| cos(turn)
+/// and at alpha + pi where -A >= |n_t| cos(turn), alpha the angle of (A, B).
+template <typename Solve>
+GPUhdi() bool incidenceVanishesWithin(const PlaneSolve<Solve>& p, Solve A, Solve B, Solve turn)
+{
+  using Math = o2::gpu::GPUCommonMath;
+  const Solve reach = Math::Min(turn, kPi<Solve>);
+  auto sinReach = Solve{0};
+  auto cosReach = Solve{1};
+  sincosOf(reach, sinReach, cosReach);
+  const Solve transverse = hypotOf(A, B);
+  const Solve atEnd0 = (A * cosReach) + (B * sinReach);
+  const Solve atEnd1 = (A * cosReach) - (B * sinReach);
+  const Solve highest = A >= transverse * cosReach ? transverse : Math::Max(atEnd0, atEnd1);
+  const Solve lowest = -A >= transverse * cosReach ? -transverse : Math::Min(atEnd0, atEnd1);
+  const Solve along = p.normal[2] * p.cosTheta;
+  const Solve one = (p.sinTheta * lowest) + along;
+  const Solve other = (p.sinTheta * highest) + along;
+  return Math::Min(one, other) <= Solve{0} && Math::Max(one, other) >= Solve{0};
+}
+
+/// Whether the gap changes sign between two points, or vanishes at one: the
+/// comparison of signs, not of the product, which underflows.
+template <typename Solve>
+GPUhdi() GPUAlwaysInline() bool gapChangesSign(const PlanePoint<Solve>& one, const PlanePoint<Solve>& other)
+{
+  return (one.gap <= Solve{0}) != (other.gap <= Solve{0}) || exactlyEqual(one.gap, Solve{0}) || exactlyEqual(other.gap, Solve{0});
+}
+
+/// The crossing between two points whose gaps have opposite signs (or one is
+/// zero): bisection to \a tolerance in path or until no representable
+/// midpoint is left.
+template <typename Solve>
+GPUhdi() PlanePoint<Solve> bisectGap(const PlaneSolve<Solve>& p, PlanePoint<Solve> below, PlanePoint<Solve> above, Solve tolerance)
+{
+  using Math = o2::gpu::GPUCommonMath;
+  if (below.gap > above.gap) {
+    const PlanePoint<Solve> swap = below;
+    below = above;
+    above = swap;
+  }
+  while (below.gap < Solve{0} && above.gap > Solve{0} && Math::Abs(above.path - below.path) > tolerance) {
+    const Solve middle = (Solve{0.5} * below.path) + (Solve{0.5} * above.path);
+    if (exactlyEqual(middle, below.path) || exactlyEqual(middle, above.path)) {
+      break;
+    }
+    const PlanePoint<Solve> q = planePointAt(p, middle);
+    (q.gap <= Solve{0} ? below : above) = q;
+  }
+  return Math::Abs(below.gap) <= Math::Abs(above.gap) ? below : above;
+}
+
+/// Every crossing in the search interval, and the one `propagate`'s rule takes:
+/// the nearest in |path|; if that one is not usable, the nearest usable one,
+/// where it lands strictly nearer the target's centre. The search interval is
+/// the whole line where the plane is steep against the track (|n_z cos theta|
+/// above |sin theta| |n_t|: one crossing, within |gap| / that margin of any
+/// point), the straight line's one crossing at zero curvature, and otherwise
+/// the principal turn split at the incidence's zeros, each piece monotone with
+/// at most one crossing. False where there is none.
+template <typename Solve>
+GPUhdi() bool crossingByRule(const PlaneSolve<Solve>& p, const TrackingSurface& to, Solve A, Solve B, Solve start, PropagationDirection dir, Solve tolerance, PlanePoint<Solve>& out)
+{
+  using Math = o2::gpu::GPUCommonMath;
+  PlanePoint<Solve> crossings[3];
+  std::uint32_t found = 0;
+  const Solve transverse = hypotOf(A, B);
+  const Solve kp = p.kappa * p.sinTheta;
+  const Solve margin = Math::Abs(p.normal[2] * p.cosTheta) - (Math::Abs(p.sinTheta) * transverse);
+  if (margin > Solve{0}) {
+    const PlanePoint<Solve> centre = planePointAt(p, start);
+    const Solve half = Math::Abs(centre.gap) / margin;
+    const PlanePoint<Solve> one = planePointAt(p, start - half);
+    const PlanePoint<Solve> other = planePointAt(p, start + half);
+    crossings[found++] = exactlyEqual(centre.gap, Solve{0}) ? centre : bisectGap(p, one, other, tolerance);
+  } else if (exactlyEqual(kp, Solve{0})) {
+    const PlanePoint<Solve> origin = planePointAt(p, Solve{0});
+    if (exactlyEqual(origin.slope, Solve{0})) {
+      return false; // parallel to the plane: off it, or along it
+    }
+    crossings[found++] = planePointAt(p, -origin.gap / origin.slope);
+  } else {
+    if (exactlyEqual(transverse, Solve{0})) {
+      return false; // no transverse normal and no n_z cos theta: the gap is constant
+    }
+    const Solve w = -(p.normal[2] * p.cosTheta) / (p.sinTheta * transverse);
+    const Solve alpha = atan2Of(B, A);
+    const Solve opening = atan2Of(sqrtOf(Math::Max(Solve{0}, Solve{1} - (w * w))), w);
+    Solve lower = alpha - opening;
+    Solve upper = alpha + opening;
+    math_utils::detail::bringToPMPi<Solve>(lower);
+    math_utils::detail::bringToPMPi<Solve>(upper);
+    if (lower > upper) {
+      const Solve swap = lower;
+      lower = upper;
+      upper = swap;
+    }
+    Solve ends[4] = {-kPi<Solve>, Solve{0}, Solve{0}, Solve{0}};
+    std::uint32_t nEnds = 1;
+    if (lower > ends[nEnds - 1] && lower < kPi<Solve>) {
+      ends[nEnds++] = lower;
+    }
+    if (upper > ends[nEnds - 1] && upper < kPi<Solve>) {
+      ends[nEnds++] = upper;
+    }
+    ends[nEnds++] = kPi<Solve>;
+    PlanePoint<Solve> previous = planePointAt(p, ends[0] / kp);
+    for (std::uint32_t k = 1; k < nEnds; ++k) {
+      const PlanePoint<Solve> next = planePointAt(p, ends[k] / kp);
+      if (gapChangesSign(previous, next)) {
+        const PlanePoint<Solve> c = bisectGap(p, previous, next, tolerance);
+        if (found == 0 || !exactlyEqual(c.path, crossings[found - 1].path)) {
+          crossings[found++] = c;
+        }
+      }
+      previous = next;
+    }
+  }
+  if (found == 0) {
+    return false;
+  }
+  // Nearer in |path|; at equal |path|, the one in the requested direction.
+  const Solve wanted = static_cast<Solve>(static_cast<std::int32_t>(dir));
+  const auto nearer = [&](std::uint32_t one, std::uint32_t other) {
+    const Solve a = Math::Abs(crossings[one].path);
+    const Solve b = Math::Abs(crossings[other].path);
+    return a < b || (exactlyEqual(a, b) && crossings[one].path * wanted > crossings[other].path * wanted);
+  };
+  std::uint32_t first = 0;
+  for (std::uint32_t k = 1; k < found; ++k) {
+    if (nearer(k, first)) {
+      first = k;
+    }
+  }
+  std::uint32_t taken = first;
+  if (!usableCrossing(crossings[first], dir)) {
+    std::int32_t best = -1;
+    for (std::uint32_t k = 0; k < found; ++k) {
+      if (usableCrossing(crossings[k], dir) && (best < 0 || nearer(k, static_cast<std::uint32_t>(best)))) {
+        best = static_cast<std::int32_t>(k);
+      }
+    }
+    if (best >= 0) {
+      const auto& candidate = crossings[static_cast<std::uint32_t>(best)];
+      if (offCentreSquared<Solve>(to, p.fromTarget, candidate.dxy, candidate.path * p.cosTheta) < offCentreSquared<Solve>(to, p.fromTarget, crossings[first].dxy, crossings[first].path * p.cosTheta)) {
+        taken = static_cast<std::uint32_t>(best);
+      }
+    }
+  }
+  out = crossings[taken];
+  return true;
+}
+
+/// The crossing of the plane of the whole stored normal, from a start (the
+/// branch's crossing of the part it solves for), to \a tolerance in path
+/// (`propagate`: the budget). Where the start certifies Newton's method (16 K |gap| <=
+/// slope^2, K = |kp| |sin theta| |n_t| bounding the slope's derivative) it
+/// converges quadratically to the only crossing within 4 |gap| / |slope|, with
+/// a step count known from the start; that crossing is the rule's when it is
+/// usable and no zero of the incidence lies within its own turn, which makes it
+/// the nearest. Everything else goes to `crossingByRule`. False where the plane
+/// has no crossing.
+template <typename Solve>
+GPUhdi() bool solveOntoPlane(const PlaneSolve<Solve>& p, const TrackingSurface& to, PropagationDirection dir, bool haveStart, Solve tolerance, PlanePoint<Solve>& q)
+{
+  using Math = o2::gpu::GPUCommonMath;
+  const Solve A = (p.normal[0] * p.cosPhi) + (p.normal[1] * p.sinPhi);
+  const Solve B = (p.normal[1] * p.cosPhi) - (p.normal[0] * p.sinPhi);
+  if (haveStart) {
+    fillGap(p, q);
+    const Solve kp = p.kappa * p.sinTheta;
+    const Solve lipschitz = Math::Abs(kp) * Math::Abs(p.sinTheta) * hypotOf(A, B);
+    const Solve slope0 = Math::Abs(q.slope);
+    Solve error = Solve{2} * Math::Abs(q.gap) / slope0;
+    // Each step shrinks the bound at least fourfold, so a finite bound reaches
+    // any positive tolerance; an infinite or NaN one certifies nothing.
+    if (slope0 > Solve{0} && isFiniteOf(error) && Solve{16} * lipschitz * Math::Abs(q.gap) <= q.slope * q.slope) {
+      const Solve shrink = Solve{4} * lipschitz / (Solve{3} * slope0);
+      while (error > tolerance) {
+        q = planePointAt(p, q.path - (q.gap / q.slope));
+        error = shrink * error * error;
+      }
+      if (usableCrossing(q, dir) && !incidenceVanishesWithin(p, A, B, Math::Abs(kp) * (Math::Abs(q.path) + error))) {
+        return true;
+      }
+    }
+  }
+  return crossingByRule(p, to, A, B, haveStart ? q.path : Solve{0}, dir, tolerance, q);
+}
+
 } // namespace detail
 
 /// Advance \a state from the plane it is bound to onto \a to.
@@ -257,27 +523,33 @@ GPUdi() PropagationResult propagate(const Propagator& prop, BoundParameters& sta
   auto turnSin = Solve{0};
   auto turnCos = Solve{1};
 
+  // Each branch solves for part of the normal: its z part on a disc, its
+  // transverse part on a barrel plane. Its crossing starts the solve onto the
+  // plane of the whole normal below (`detail::solveOntoPlane`); a branch
+  // without a crossing leaves that solve without a start.
+  bool haveStart = true;
+
   if (Math::Abs(nz) > Solve{0.5}) {
-    // A disc: the normal is along z, so z is linear in path length and the
+    // A disc: for the normal's z part, z is linear in path length and the
     // solve is a division. Nothing about the helix enters it.
     if (Math::Abs(cosTheta) < static_cast<Solve>(prop.minAbsCosIncidence)) {
-      res.status = PropagationStatus::kGrazing;
-      return res;
+      haveStart = false;
+    } else {
+      path = -fromTarget[2] / cosTheta;
+      const Solve ell = path * sinTheta;
+      psi = kappa * ell;
+      auto sA = Solve{0};
+      auto sB = Solve{0};
+      sincVersine(psi, sA, sB);
+      dxy[0] = ell * (dT[0] * sA + perp[0] * sB);
+      dxy[1] = ell * (dT[1] * sA + perp[1] * sB);
+      // sin(psi) = psi sinc(psi) and cos(psi) = 1 - psi versine(psi), from the
+      // series that is already evaluated rather than from a second sincos.
+      turnSin = psi * sA;
+      turnCos = Solve{1} - psi * sB;
     }
-    path = -fromTarget[2] / cosTheta;
-    const Solve ell = path * sinTheta;
-    psi = kappa * ell;
-    auto sA = Solve{0};
-    auto sB = Solve{0};
-    sincVersine(psi, sA, sB);
-    dxy[0] = ell * (dT[0] * sA + perp[0] * sB);
-    dxy[1] = ell * (dT[1] * sA + perp[1] * sB);
-    // sin(psi) = psi sinc(psi) and cos(psi) = 1 - psi versine(psi), from the
-    // series that is already evaluated rather than from a second sincos.
-    turnSin = psi * sA;
-    turnCos = Solve{1} - psi * sB;
   } else {
-    // A barrel sensor: the normal has no z component, so the plane projects to
+    // A barrel sensor: for the normal's transverse part the plane projects to
     // a *line* in the transverse plane while the trajectory projects to a
     // circle. Circle-line intersection is a quadratic, and the whole solve is
     // closed form.
@@ -314,16 +586,11 @@ GPUdi() PropagationResult propagate(const Propagator& prop, BoundParameters& sta
     // cancellation is bounded by that cut, 1e-4 of the terms, which leaves a
     // double twelve digits.
     const Solve disc = bCoef * bCoef - quadratic * cCoef;
-    if (disc < Solve{0}) {
-      // The circle never reaches the line: the track curls before the target
-      // radius. A fact about the track, not a failure.
-      res.status = PropagationStatus::kNoIntersection;
-      return res;
-    }
-    const Solve den = bCoef + (bCoef >= Solve{0} ? Solve{1} : Solve{-1}) * sqrtOf(disc);
-    if (Math::Abs(den) < static_cast<Solve>(1e-30)) {
-      res.status = PropagationStatus::kNoIntersection;
-      return res;
+    // The circle never reaches the line where D < 0: the track curls before
+    // the target radius. A fact about the track, not a failure.
+    const Solve den = disc < Solve{0} ? Solve{0} : bCoef + (bCoef >= Solve{0} ? Solve{1} : Solve{-1}) * sqrtOf(disc);
+    if (disc < Solve{0} || Math::Abs(den) < static_cast<Solve>(1e-30)) {
+      haveStart = false;
     }
 
     // A line cuts the circle twice, and which crossing is the sensor's is a
@@ -356,48 +623,69 @@ GPUdi() PropagationResult propagate(const Propagator& prop, BoundParameters& sta
     // exactly that, and fails a step or two later.
     // So: the first root, unless it is not usable and the second lands nearer
     // the centre.
-    auto firstOffCentre = Solve{0};
-    for (std::int32_t root = 0; root < 2; ++root) {
-      const Solve mu = root == 0 ? cCoef / den : den / quadratic;
-      const Solve tryDxy[2] = {-a * nx + mu * tx, -a * ny + mu * ty};
+    if (haveStart) {
+      auto firstOffCentre = Solve{0};
+      for (std::int32_t root = 0; root < 2; ++root) {
+        const Solve mu = root == 0 ? cCoef / den : den / quadratic;
+        const Solve tryDxy[2] = {-a * nx + mu * tx, -a * ny + mu * ty};
 
-      // Recover the turn from the chord: sin(psi) = kappa (delta . dT) and
-      // cos(psi) = 1 - kappa (delta . perp), both exact and both bounded. It
-      // is the principal turn, so this holds for |turn| <= pi over one step,
-      // well above a turn between adjacent layers.
-      const Solve alongD = (tryDxy[0] * dT[0]) + (tryDxy[1] * dT[1]);
-      const Solve alongP = (tryDxy[0] * perp[0]) + (tryDxy[1] * perp[1]);
-      const Solve trySin = kappa * alongD;
-      const Solve tryCos = Solve{1} - kappa * alongP;
-      const auto tryPsi = atan2Of(trySin, tryCos);
+        // Recover the turn from the chord: sin(psi) = kappa (delta . dT) and
+        // cos(psi) = 1 - kappa (delta . perp), both exact and both bounded. It
+        // is the principal turn, so this holds for |turn| <= pi over one step,
+        // well above a turn between adjacent layers.
+        const Solve alongD = (tryDxy[0] * dT[0]) + (tryDxy[1] * dT[1]);
+        const Solve alongP = (tryDxy[0] * perp[0]) + (tryDxy[1] * perp[1]);
+        const Solve trySin = kappa * alongD;
+        const Solve tryCos = Solve{1} - kappa * alongP;
+        const auto tryPsi = atan2Of(trySin, tryCos);
 
-      // ell = psi / kappa is 0/0 for a straight track; ell = (delta.dT)/sinc(psi)
-      // is the same number and is regular there. The quotient is the one to
-      // take near zero only: sinc vanishes at a half turn, where psi / kappa
-      // is the well-conditioned form.
-      const Solve ell = Math::Abs(tryPsi) < static_cast<Solve>(0.01) ? alongD / sinc<Solve>(tryPsi) : tryPsi / kappa;
-      const Solve tryPath = ell / sinTheta;
+        // ell = psi / kappa is 0/0 for a straight track; ell = (delta.dT)/sinc(psi)
+        // is the same number and is regular there. The quotient is the one to
+        // take near zero only: sinc vanishes at a half turn, where psi / kappa
+        // is the well-conditioned form.
+        const Solve ell = Math::Abs(tryPsi) < static_cast<Solve>(0.01) ? alongD / sinc<Solve>(tryPsi) : tryPsi / kappa;
+        const Solve tryPath = ell / sinTheta;
 
-      const bool usable = isFiniteOf(static_cast<Scalar>(tryPath)) && tryPath * static_cast<Solve>(static_cast<std::int32_t>(dir)) >= Solve{0};
-      bool take = root == 0;
-      if (root != 0) {
-        take = usable && detail::offCentreSquared<Solve>(to, fromTarget, tryDxy, tryPath * cosTheta) < firstOffCentre;
-      }
-      if (take) {
-        dxy[0] = tryDxy[0];
-        dxy[1] = tryDxy[1];
-        psi = tryPsi;
-        path = tryPath;
-        turnSin = trySin;
-        turnCos = tryCos;
-      }
-      if (root == 0) {
-        if (usable) {
-          break; // the overwhelming majority: nothing below is reached or paid for
+        const bool usable = isFiniteOf(static_cast<Scalar>(tryPath)) && tryPath * static_cast<Solve>(static_cast<std::int32_t>(dir)) >= Solve{0};
+        bool take = root == 0;
+        if (root != 0) {
+          take = usable && detail::offCentreSquared<Solve>(to, fromTarget, tryDxy, tryPath * cosTheta) < firstOffCentre;
         }
-        firstOffCentre = detail::offCentreSquared<Solve>(to, fromTarget, tryDxy, tryPath * cosTheta);
+        if (take) {
+          dxy[0] = tryDxy[0];
+          dxy[1] = tryDxy[1];
+          psi = tryPsi;
+          path = tryPath;
+          turnSin = trySin;
+          turnCos = tryCos;
+        }
+        if (root == 0) {
+          if (usable) {
+            break; // the overwhelming majority: nothing below is reached or paid for
+          }
+          firstOffCentre = detail::offCentreSquared<Solve>(to, fromTarget, tryDxy, tryPath * cosTheta);
+        }
       }
     }
+  }
+
+  // Onto the plane of the whole stored normal.
+  {
+    const detail::PlaneSolve<Solve> plane{.fromTarget = {fromTarget[0], fromTarget[1], fromTarget[2]}, .normal = {nx, ny, nz}, .sinPhi = sinPhi, .cosPhi = cosPhi, .sinTheta = sinTheta, .cosTheta = cosTheta, .kappa = kappa};
+    detail::PlanePoint<Solve> crossing{.path = path, .psi = psi, .dxy = {dxy[0], dxy[1]}, .turnSin = turnSin, .turnCos = turnCos};
+    if (!detail::solveOntoPlane(plane, to, dir, haveStart, static_cast<Solve>(detail::kPlaneSolveBudget), crossing)) {
+      // No crossing, or none to find: a NaN direction or curvature has no gap
+      // that changes sign.
+      const bool finite = isFiniteOf(kappa) && isFiniteOf(sinPhi) && isFiniteOf(cosPhi) && isFiniteOf(sinTheta) && isFiniteOf(cosTheta);
+      res.status = finite ? PropagationStatus::kNoIntersection : PropagationStatus::kNotFinite;
+      return res;
+    }
+    path = crossing.path;
+    psi = crossing.psi;
+    dxy[0] = crossing.dxy[0];
+    dxy[1] = crossing.dxy[1];
+    turnSin = crossing.turnSin;
+    turnCos = crossing.turnCos;
   }
 
   // Asked as a float, because a float is what gets stored: a double too large
@@ -441,8 +729,9 @@ GPUdi() PropagationResult propagate(const Propagator& prop, BoundParameters& sta
   }
 
   // Bind to the target plane.  The out-of-plane component is not computed: it
-  // is zero by construction, and checking it at run time would be checking the
-  // algebra rather than the data.  testPropagator.cxx checks it instead.
+  // is zero to the solve's budget, and checking it at run time would be
+  // checking the algebra rather than the data.  testPropagator.cxx checks it
+  // instead.
   const Solve d0 = fromTarget[0] + dxy[0];
   const Solve d1 = fromTarget[1] + dxy[1];
   const Solve d2 = fromTarget[2] + path * cosTheta;

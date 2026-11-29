@@ -104,8 +104,9 @@ enum class PropagationStatus : std::uint8_t {
 
 /// Which way along the trajectory the target is expected to lie.
 enum class PropagationDirection : std::int8_t {
-  kForward = 1,  ///< along the momentum
-  kBackward = -1 ///< against it, as the inward refit needs
+  kForward = 1,   ///< along the momentum
+  kBackward = -1, ///< against it, as the inward refit needs
+  kEither = 0     ///< whichever crossing is nearer, ahead or behind, as the decay fit's
 };
 
 /// Where a failed fit stopped: the outward filter or the inward one.
