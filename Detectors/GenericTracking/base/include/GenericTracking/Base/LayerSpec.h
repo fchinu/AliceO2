@@ -213,8 +213,9 @@ struct Detector {
     }
   }();
 
-  /// Layers are numbered barrel first, then discs.
-  [[nodiscard]] static constexpr bool isBarrelLayer(LayerID layer) { return hasBarrel && std::cmp_less(layer, nBarrelLayers); }
+  /// Layers are numbered barrel first, then discs; every layer of a layout
+  /// without discs is a barrel layer, known at compile time.
+  [[nodiscard]] static constexpr bool isBarrelLayer(LayerID layer) { return hasBarrel && (!hasDiscs || std::cmp_less(layer, nBarrelLayers)); }
 
   /// Whether \a layer is inactive (`inactiveLayers`).
   [[nodiscard]] static constexpr bool isInactiveLayer(LayerID layer) { return std::cmp_less(layer, 64) && ((inactiveLayers >> layer) & 1U) != 0U; }

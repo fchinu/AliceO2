@@ -257,23 +257,24 @@ GPUhdi() GPUAlwaysInline() bool usableCrossing(const PlanePoint<Solve>& q, Propa
 }
 
 /// Whether the incidence n . d vanishes anywhere for a turn in [-\a turn,
-/// \a turn]. Its transverse part sin(theta) (A cos psi + B sin psi), with A and
-/// B the transverse normal along the start's direction and its left normal, is
-/// extremal at the interval's ends, or at psi = alpha where A >= |n_t| cos(turn)
-/// and at alpha + pi where -A >= |n_t| cos(turn), alpha the angle of (A, B).
+/// \a turn]. Its transverse part sin(theta) (a cos psi + b sin psi), with a
+/// (\a normalAhead) and b (\a normalLeft) the transverse normal along the
+/// start's direction and its left normal, is extremal at the interval's ends,
+/// or at psi = alpha where a >= |n_t| cos(turn) and at alpha + pi where
+/// -a >= |n_t| cos(turn), alpha the angle of (a, b).
 template <typename Solve>
-GPUhdi() bool incidenceVanishesWithin(const PlaneSolve<Solve>& p, Solve A, Solve B, Solve turn)
+GPUhdi() bool incidenceVanishesWithin(const PlaneSolve<Solve>& p, Solve normalAhead, Solve normalLeft, Solve turn)
 {
   using Math = o2::gpu::GPUCommonMath;
-  const Solve reach = Math::Min(turn, kPi<Solve>);
+  const auto reach = Math::Min(turn, kPi<Solve>);
   auto sinReach = Solve{0};
   auto cosReach = Solve{1};
   sincosOf(reach, sinReach, cosReach);
-  const Solve transverse = hypotOf(A, B);
-  const Solve atEnd0 = (A * cosReach) + (B * sinReach);
-  const Solve atEnd1 = (A * cosReach) - (B * sinReach);
-  const Solve highest = A >= transverse * cosReach ? transverse : Math::Max(atEnd0, atEnd1);
-  const Solve lowest = -A >= transverse * cosReach ? -transverse : Math::Min(atEnd0, atEnd1);
+  const Solve transverse = hypotOf(normalAhead, normalLeft);
+  const Solve atEnd0 = (normalAhead * cosReach) + (normalLeft * sinReach);
+  const Solve atEnd1 = (normalAhead * cosReach) - (normalLeft * sinReach);
+  const Solve highest = normalAhead >= transverse * cosReach ? transverse : Math::Max(atEnd0, atEnd1);
+  const Solve lowest = -normalAhead >= transverse * cosReach ? -transverse : Math::Min(atEnd0, atEnd1);
   const Solve along = p.normal[2] * p.cosTheta;
   const Solve one = (p.sinTheta * lowest) + along;
   const Solve other = (p.sinTheta * highest) + along;
@@ -320,12 +321,12 @@ GPUhdi() PlanePoint<Solve> bisectGap(const PlaneSolve<Solve>& p, PlanePoint<Solv
 /// the principal turn split at the incidence's zeros, each piece monotone with
 /// at most one crossing. False where there is none.
 template <typename Solve>
-GPUhdi() bool crossingByRule(const PlaneSolve<Solve>& p, const TrackingSurface& to, Solve A, Solve B, Solve start, PropagationDirection dir, Solve tolerance, PlanePoint<Solve>& out)
+GPUhdi() bool crossingByRule(const PlaneSolve<Solve>& p, const TrackingSurface& to, Solve normalAhead, Solve normalLeft, Solve start, PropagationDirection dir, Solve tolerance, PlanePoint<Solve>& out)
 {
   using Math = o2::gpu::GPUCommonMath;
   PlanePoint<Solve> crossings[3];
   std::uint32_t found = 0;
-  const Solve transverse = hypotOf(A, B);
+  const Solve transverse = hypotOf(normalAhead, normalLeft);
   const Solve kp = p.kappa * p.sinTheta;
   const Solve margin = Math::Abs(p.normal[2] * p.cosTheta) - (Math::Abs(p.sinTheta) * transverse);
   if (margin > Solve{0}) {
@@ -345,7 +346,7 @@ GPUhdi() bool crossingByRule(const PlaneSolve<Solve>& p, const TrackingSurface& 
       return false; // no transverse normal and no n_z cos theta: the gap is constant
     }
     const Solve w = -(p.normal[2] * p.cosTheta) / (p.sinTheta * transverse);
-    const Solve alpha = atan2Of(B, A);
+    const Solve alpha = atan2Of(normalLeft, normalAhead);
     const Solve opening = atan2Of(sqrtOf(Math::Max(Solve{0}, Solve{1} - (w * w))), w);
     Solve lower = alpha - opening;
     Solve upper = alpha + opening;
@@ -381,7 +382,7 @@ GPUhdi() bool crossingByRule(const PlaneSolve<Solve>& p, const TrackingSurface& 
     return false;
   }
   // Nearer in |path|; at equal |path|, the one in the requested direction.
-  const Solve wanted = static_cast<Solve>(static_cast<std::int32_t>(dir));
+  const auto wanted = static_cast<Solve>(static_cast<std::int32_t>(dir));
   const auto nearer = [&](std::uint32_t one, std::uint32_t other) {
     const Solve a = Math::Abs(crossings[one].path);
     const Solve b = Math::Abs(crossings[other].path);
@@ -425,12 +426,12 @@ template <typename Solve>
 GPUhdi() bool solveOntoPlane(const PlaneSolve<Solve>& p, const TrackingSurface& to, PropagationDirection dir, bool haveStart, Solve tolerance, PlanePoint<Solve>& q)
 {
   using Math = o2::gpu::GPUCommonMath;
-  const Solve A = (p.normal[0] * p.cosPhi) + (p.normal[1] * p.sinPhi);
-  const Solve B = (p.normal[1] * p.cosPhi) - (p.normal[0] * p.sinPhi);
+  const Solve normalAhead = (p.normal[0] * p.cosPhi) + (p.normal[1] * p.sinPhi);
+  const Solve normalLeft = (p.normal[1] * p.cosPhi) - (p.normal[0] * p.sinPhi);
   if (haveStart) {
     fillGap(p, q);
     const Solve kp = p.kappa * p.sinTheta;
-    const Solve lipschitz = Math::Abs(kp) * Math::Abs(p.sinTheta) * hypotOf(A, B);
+    const Solve lipschitz = Math::Abs(kp) * Math::Abs(p.sinTheta) * hypotOf(normalAhead, normalLeft);
     const Solve slope0 = Math::Abs(q.slope);
     Solve error = Solve{2} * Math::Abs(q.gap) / slope0;
     // Each step shrinks the bound at least fourfold, so a finite bound reaches
@@ -441,12 +442,12 @@ GPUhdi() bool solveOntoPlane(const PlaneSolve<Solve>& p, const TrackingSurface& 
         q = planePointAt(p, q.path - (q.gap / q.slope));
         error = shrink * error * error;
       }
-      if (usableCrossing(q, dir) && !incidenceVanishesWithin(p, A, B, Math::Abs(kp) * (Math::Abs(q.path) + error))) {
+      if (usableCrossing(q, dir) && !incidenceVanishesWithin(p, normalAhead, normalLeft, Math::Abs(kp) * (Math::Abs(q.path) + error))) {
         return true;
       }
     }
   }
-  return crossingByRule(p, to, A, B, haveStart ? q.path : Solve{0}, dir, tolerance, q);
+  return crossingByRule(p, to, normalAhead, normalLeft, haveStart ? q.path : Solve{0}, dir, tolerance, q);
 }
 
 } // namespace detail

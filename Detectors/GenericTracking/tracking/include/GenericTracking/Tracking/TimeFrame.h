@@ -18,8 +18,8 @@
 #include "GenericTracking/Base/LayerSpec.h"
 #include "GenericTracking/Tracking/Measurement.h"
 #include "GenericTracking/Tracking/MeasurementGrid.h"
-#include "GenericTracking/Tracking/ShapeShares.h"
 #include "GenericTracking/Tracking/MeasurementRange.h"
+#include "GenericTracking/Tracking/ShapeShares.h"
 
 #include <array>
 #include <cassert>

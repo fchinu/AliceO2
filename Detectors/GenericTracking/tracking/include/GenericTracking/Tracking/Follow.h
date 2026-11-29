@@ -188,7 +188,7 @@ template <DetectorLayout Det>
   Scalar y = start[1];
   Scalar z = start[2];
 
-  if (Detector<Det>::hasDiscs && !Detector<Det>::isBarrelLayer(layer)) {
+  if (!Detector<Det>::isBarrelLayer(layer)) {
     if (Math::Abs(cosTheta) < s.minAbsCosIncidence) {
       result.status = PropagationStatus::kGrazing;
       return result;
@@ -736,7 +736,7 @@ struct RowEvidence {
   std::uint32_t passing = 0U;
   Scalar chi2 = 0.F;
   Scalar determinant = 0.F;
-  Scalar phi = 0.F;   ///< the row's update's direction
+  Scalar phi = 0.F; ///< the row's update's direction
   Scalar theta = 0.F;
   CandidateWindow box{};
 };

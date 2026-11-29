@@ -79,13 +79,13 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
-#include <numeric>
 #include <vector>
 
 namespace o2::gtrk::gpu::GTRK_BACKEND_NAMESPACE
@@ -2680,8 +2680,8 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
   Propagator mPropagator;
   std::uint32_t mIterationCount = 0U;
   bool mConfigured = false;
-  bool mFollows = false;          ///< whether an iteration follows: the timeframe's layers' rows in time then
-  DeviceSpan<Scalar> mLayerArea;  ///< each layer's sensors' area, the run's
+  bool mFollows = false;         ///< whether an iteration follows: the timeframe's layers' rows in time then
+  DeviceSpan<Scalar> mLayerArea; ///< each layer's sensors' area, the run's
 
   std::optional<ArenaScope> mTimeframeScope;
   DeviceColumns<MeasurementT> mColumns;

@@ -154,20 +154,20 @@ template <typename T>
 GPUhdi() GPUAlwaysInline() void sincVersine(T x, T& sincX, T& versineX)
 {
   const T h = x / T(2);
-  T sincH = T(1);
-  T c = T(1);
-  bool series = false;
   if constexpr (std::is_same_v<T, float>) {
-    series = o2::gpu::GPUCommonMath::Abs(h) <= detail::kSincSeriesReach;
-    if (series) {
+    if (o2::gpu::GPUCommonMath::Abs(h) <= detail::kSincSeriesReach) {
+      float sincH = 1.F;
+      float c = 1.F;
       detail::sincCosSeries(h, sincH, c);
+      sincX = sincH * c;
+      versineX = 0.5F * x * sincH * sincH;
+      return;
     }
   }
-  if (!series) {
-    T s = T(0);
-    sincosOf(h, s, c);
-    sincH = exactlyEqual(h, T(0)) ? T(1) : s / h;
-  }
+  T s = T(0);
+  T c = T(1);
+  sincosOf(h, s, c);
+  const T sincH = exactlyEqual(h, T(0)) ? T(1) : s / h;
   sincX = sincH * c;
   versineX = T(0.5) * x * sincH * sincH;
 }

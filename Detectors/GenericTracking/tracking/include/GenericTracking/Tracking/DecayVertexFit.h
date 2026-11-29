@@ -211,8 +211,8 @@ struct HelixApproach {
   };
   const auto circleOf = [](const StartEntry& entry) {
     const auto position = positionOf(*entry.state, *entry.surface);
-    const double phi = static_cast<double>(entry.state->phi());
-    const double theta = static_cast<double>(entry.state->theta());
+    const auto phi = static_cast<double>(entry.state->phi());
+    const auto theta = static_cast<double>(entry.state->theta());
     const double rho = entry.propagator->curvature(static_cast<ExactScalar>(entry.state->qOverP()), sinOf(theta));
     return Circle{.cx = position[0] - (sinOf(phi) / rho), .cy = position[1] + (cosOf(phi) / rho), .radius = 1. / o2::gpu::CAMath::Abs(rho), .rho = rho, .px = position[0], .py = position[1], .pz = position[2], .cotTheta = cosOf(theta) / sinOf(theta)};
   };

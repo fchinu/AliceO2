@@ -472,9 +472,7 @@ template <DetectorLayout Det>
     if (!shape.closed() || shape.leaves.size() != hypothesis.species.size()) {
       continue;
     }
-    std::array<const TreeParticle*, 3> legs{};
-    std::ranges::copy(shape.leaves, legs.begin());
-    const std::span<const TreeParticle*> slots{legs.data(), shape.leaves.size()};
+    std::vector<const TreeParticle*> slots = shape.leaves;
     std::ranges::sort(slots);
     bool matched = slotsMatch(hypothesis, slots);
     while (!matched && std::ranges::next_permutation(slots).found) {
