@@ -198,21 +198,18 @@ void sortTrackletSegment(const View& tracklets, std::uint32_t begin, std::uint32
     const auto target = tracklets.target[at];
     const auto link = tracklets.link[at];
     const auto lambda = tracklets.lambda[at];
-    const auto phi = tracklets.phi[at];
     auto slot = at;
     while (slot > begin && trackletBefore(link, lambda, target, tracklets.link[slot - 1U], tracklets.lambda[slot - 1U], tracklets.target[slot - 1U])) {
       tracklets.source[slot] = tracklets.source[slot - 1U];
       tracklets.target[slot] = tracklets.target[slot - 1U];
       tracklets.link[slot] = tracklets.link[slot - 1U];
       tracklets.lambda[slot] = tracklets.lambda[slot - 1U];
-      tracklets.phi[slot] = tracklets.phi[slot - 1U];
       --slot;
     }
     tracklets.source[slot] = source;
     tracklets.target[slot] = target;
     tracklets.link[slot] = link;
     tracklets.lambda[slot] = lambda;
-    tracklets.phi[slot] = phi;
   }
 }
 

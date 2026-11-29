@@ -135,7 +135,6 @@ struct GatherTracklets {
     to.target[i] = from.target[row];
     to.link[i] = from.link[row];
     to.lambda[i] = from.lambda[row];
-    to.phi[i] = from.phi[row];
   }
 };
 

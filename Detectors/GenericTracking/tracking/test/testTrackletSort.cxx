@@ -65,7 +65,6 @@ struct Generator {
         .target = (element * 1000U) + scrambled,
         .link = static_cast<std::uint16_t>((k * 3U + element) % 3U),
         .lambda = kLambdas[(k + element) % kLambdas.size()],
-        .phi = static_cast<Scalar>(k) - static_cast<Scalar>(element),
       });
     }
   }
@@ -76,7 +75,7 @@ std::vector<Tracklet> segment(const Output& output, Index element)
   const auto view = output.view();
   std::vector<Tracklet> result;
   for (auto i = output.offsets()[element]; i < output.offsets()[element + 1U]; ++i) {
-    result.push_back({.source = view.source[i], .target = view.target[i], .link = view.link[i], .lambda = view.lambda[i], .phi = view.phi[i]});
+    result.push_back({.source = view.source[i], .target = view.target[i], .link = view.link[i], .lambda = view.lambda[i]});
   }
   return result;
 }
@@ -146,7 +145,6 @@ struct VariedGenerator {
         .target = (k * 7919U) % 100003U,
         .link = static_cast<std::uint16_t>((k * 5U + element) % 12U),
         .lambda = lambda,
-        .phi = static_cast<Scalar>(k),
       });
     }
   }
@@ -160,7 +158,7 @@ struct LongGenerator {
   void operator()(Index /*element*/, Emitter& emitter) const
   {
     for (Index k = 0; k < kCount; ++k) {
-      emitter.emit(Tracklet{.source = 0U, .target = (k * 7919U) % 100003U, .link = static_cast<std::uint16_t>(k % 12U), .lambda = 0.F, .phi = 0.F});
+      emitter.emit(Tracklet{.source = 0U, .target = (k * 7919U) % 100003U, .link = static_cast<std::uint16_t>(k % 12U), .lambda = 0.F});
     }
   }
 };

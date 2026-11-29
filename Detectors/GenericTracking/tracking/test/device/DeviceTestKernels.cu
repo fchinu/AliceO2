@@ -443,7 +443,7 @@ StageStatus runCopyColumns(DeviceRuntime& runtime, DeviceStream& stream, DeviceA
   destination.resize(destinationRows);
   const auto view = host.view();
   for (std::uint32_t row = 0; row < destinationRows; ++row) {
-    destination[row] = Tracklet{.source = view.source[row], .target = view.target[row], .link = view.link[row], .lambda = view.lambda[row], .phi = view.phi[row]};
+    destination[row] = Tracklet{.source = view.source[row], .target = view.target[row], .link = view.link[row], .lambda = view.lambda[row]};
   }
   return StageStatus::kComplete;
 }
@@ -478,7 +478,7 @@ bool runGatherChunks(DeviceRuntime& /*runtime*/, DeviceStream& stream, DeviceAre
   gathered.resize(chunks.rows());
   const auto view = host.view();
   for (std::size_t row = 0; row < gathered.size(); ++row) {
-    gathered[row] = Tracklet{.source = view.source[row], .target = view.target[row], .link = view.link[row], .lambda = view.lambda[row], .phi = view.phi[row]};
+    gathered[row] = Tracklet{.source = view.source[row], .target = view.target[row], .link = view.link[row], .lambda = view.lambda[row]};
   }
   return true;
 }

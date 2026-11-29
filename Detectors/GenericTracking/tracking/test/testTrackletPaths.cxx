@@ -64,7 +64,7 @@ void checkGraph(std::mt19937& random)
   BOOST_REQUIRE(runSerial(tracklets, [&](Index element, auto& emit) {
                   const auto row = sources.row(element);
                   for (const auto target : outgoing[row.row]) {
-                    emit.emit(Tracklet{.source = row.row, .target = target, .link = static_cast<std::uint16_t>(row.layer), .lambda = 0.F, .phi = 0.F});
+                    emit.emit(Tracklet{.source = row.row, .target = target, .link = static_cast<std::uint16_t>(row.layer), .lambda = 0.F});
                   }
                 }) == StageStatus::kComplete);
   TrackletPaths<Det> paths;
@@ -159,7 +159,7 @@ BOOST_AUTO_TEST_CASE(TripletPathsMatchExhaustiveOverlapPaths)
       const auto row = sources.row(element);
       for (Index target = (std::uint32_t{row.layer} + 1U) * kPerLayer; target < (std::uint32_t{row.layer} + 2U) * kPerLayer; ++target) {
         if (random() % 3U != 0U) {
-          emit.emit(Tracklet{.source = row.row, .target = target, .link = static_cast<std::uint16_t>(row.layer), .lambda = 0.F, .phi = 0.F});
+          emit.emit(Tracklet{.source = row.row, .target = target, .link = static_cast<std::uint16_t>(row.layer), .lambda = 0.F});
         }
       }
     };
@@ -272,7 +272,7 @@ BOOST_AUTO_TEST_CASE(PathSweepsFollowTopologyInsteadOfNumericLayerOrder)
   tracklets.prepare(sources.size());
   BOOST_REQUIRE(runSerial(tracklets, [&](Index element, auto& emit) {
                   const auto source = sources.row(element).row;
-                  emit.emit(Tracklet{.source = source, .target = source - 1U, .link = static_cast<std::uint16_t>(7U - source), .lambda = 0.F, .phi = 0.F});
+                  emit.emit(Tracklet{.source = source, .target = source - 1U, .link = static_cast<std::uint16_t>(7U - source), .lambda = 0.F});
                 }) == StageStatus::kComplete);
   TrackletPaths<ReverseBarrel8> paths;
   paths.setMemoryPool(std::make_shared<BoundedMemoryResource>());

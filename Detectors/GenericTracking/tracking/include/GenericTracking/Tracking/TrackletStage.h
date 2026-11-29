@@ -634,7 +634,6 @@ class TrackletStage
       .target = targetRow,
       .link = static_cast<std::uint16_t>(linkIndex),
       .lambda = atan2Of(dz, transverse),
-      .phi = atan2Of(dy, dx),
     };
   }
 

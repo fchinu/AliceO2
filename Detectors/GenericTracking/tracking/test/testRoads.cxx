@@ -544,7 +544,7 @@ BOOST_AUTO_TEST_CASE(OrderedNumberingChecksEmptyIndividualAndTotalOverflow)
   StageOutput<TrackletT> tracklets;
   tracklets.setMemoryPool(pool);
   tracklets.prepare(1U);
-  const auto madeTracklets = runSerial(tracklets, [](auto, auto& emitter) { emitter.emit(Tracklet{.source = 0U, .target = 0U, .link = 0U, .lambda = 0.F, .phi = 0.F}); });
+  const auto madeTracklets = runSerial(tracklets, [](auto, auto& emitter) { emitter.emit(Tracklet{.source = 0U, .target = 0U, .link = 0U, .lambda = 0.F}); });
   BOOST_REQUIRE(madeTracklets == StageStatus::kComplete);
   std::array<MeasurementRange, kLayers> core{};
   core[parameters.linkSources[0]] = {.begin = 0U, .end = 1U};
