@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <limits>
 #include <numbers>
+#include <type_traits>
 
 namespace o2::gtrk
 {
@@ -96,15 +97,42 @@ struct DSincSeries {
   static constexpr T kSwitch = static_cast<T>(dSincMeeting(kTerms, kEpsilon));
 };
 
+/// The reach of `sincCosSeries`: a quarter turn, the half angle of every turn
+/// a step may take (`follow::beyondHalfTurn`).
+inline constexpr float kSincSeriesReach = 0.5F * kPi<float>;
+
+/// sin(x)/x and cos(x) in float for |x| <= `kSincSeriesReach`, from their
+/// Taylor series in x^2: there the first terms left out, x^14/15! and
+/// x^16/16!, are below 5e-10 and 1e-10, so float's rounding sets the error
+/// (sinc within 1.3 ulp, cos within 1e-7). No division and no library call:
+/// on the devices the fast-math sine's absolute error would be all of a small
+/// x's sin(x)/x, and the precise library sine costs its range reduction at
+/// every call -- in the code, too, inlined with its large-argument path.
+GPUhdi() GPUAlwaysInline() void sincCosSeries(float x, float& sincX, float& cosX)
+{
+  const float x2 = x * x;
+  sincX = 1.F + x2 * (-1.F / 6.F + x2 * (1.F / 120.F + x2 * (-1.F / 5040.F + x2 * (1.F / 362880.F + x2 * (-1.F / 39916800.F + x2 * (1.F / 6227020800.F))))));
+  cosX = 1.F + x2 * (-1.F / 2.F + x2 * (1.F / 24.F + x2 * (-1.F / 720.F + x2 * (1.F / 40320.F + x2 * (-1.F / 3628800.F + x2 * (1.F / 479001600.F + x2 * (-1.F / 87178291200.F)))))));
+}
+
 } // namespace detail
 
 /// sin(x)/x, 1 at 0. The quotient does not cancel: accurate to rounding for
-/// every x but 0, which it takes exactly -- with the precise sine
-/// (`preciseSinOf`), as every function of this family.
+/// every x but 0, which it takes exactly. In float within a quarter turn the
+/// series (`detail::sincCosSeries`); beyond it `sinOf`, whose device
+/// approximation's absolute error over |x| > pi/2 stays below 1.3e-7.
 template <typename T>
 GPUhdi() GPUAlwaysInline() T sinc(T x)
 {
-  return exactlyEqual(x, T(0)) ? T(1) : preciseSinOf(x) / x;
+  if constexpr (std::is_same_v<T, float>) {
+    if (o2::gpu::GPUCommonMath::Abs(x) <= detail::kSincSeriesReach) {
+      float sincX = 1.F;
+      float cosX = 1.F;
+      detail::sincCosSeries(x, sincX, cosX);
+      return sincX;
+    }
+  }
+  return exactlyEqual(x, T(0)) ? T(1) : sinOf(x) / x;
 }
 
 /// (1 - cos(x)) / x without forming the cancelling subtraction: x sinc(x/2)^2 / 2.
@@ -118,16 +146,28 @@ GPUhdi() GPUAlwaysInline() T versine(T x)
 /// sinc(x) and versine(x) of one angle from one sincos of x / 2, h: sin(x) =
 /// 2 sin(h) cos(h) and 1 - cos(x) = 2 sin(h)^2, so sinc(x) = sinc(h) cos(h)
 /// and versine(x) = x sinc(h)^2 / 2, neither cancelling. One evaluation
-/// instead of the two sines `sinc` and `versine` take apart; sinc(h) from
-/// its sine, 1 where h is 0 (x/2 can underflow where x is not).
+/// instead of the two sines `sinc` and `versine` take apart; in float within
+/// a quarter turn of h the series (`detail::sincCosSeries`), beyond it sinc(h)
+/// from `sincosOf`'s sine (as `sinc`), 1 where h is 0 (x/2 can underflow where
+/// x is not).
 template <typename T>
 GPUhdi() GPUAlwaysInline() void sincVersine(T x, T& sincX, T& versineX)
 {
   const T h = x / T(2);
-  T s = T(0);
+  T sincH = T(1);
   T c = T(1);
-  preciseSincosOf(h, s, c);
-  const T sincH = exactlyEqual(h, T(0)) ? T(1) : s / h;
+  bool series = false;
+  if constexpr (std::is_same_v<T, float>) {
+    series = o2::gpu::GPUCommonMath::Abs(h) <= detail::kSincSeriesReach;
+    if (series) {
+      detail::sincCosSeries(h, sincH, c);
+    }
+  }
+  if (!series) {
+    T s = T(0);
+    sincosOf(h, s, c);
+    sincH = exactlyEqual(h, T(0)) ? T(1) : s / h;
+  }
   sincX = sincH * c;
   versineX = T(0.5) * x * sincH * sincH;
 }
@@ -148,7 +188,7 @@ GPUhdi() GPUAlwaysInline() T dSinc(T x)
     }
     return -(x / T(3)) * nested;
   }
-  return (preciseCosOf(x) - sinc<T>(x)) / x;
+  return (cosOf(x) - sinc<T>(x)) / x;
 }
 
 /// d/dx of versine, from the half angle h = x/2 without cancelling:
@@ -158,7 +198,7 @@ GPUhdi() GPUAlwaysInline() T dVersine(T x)
 {
   const T h = x / T(2);
   const T sincH = sinc<T>(h);
-  return sincH * (preciseCosOf(h) - (T(0.5) * sincH));
+  return sincH * (cosOf(h) - (T(0.5) * sincH));
 }
 
 /// sinc of a dual number: the value and its derivative chained.
