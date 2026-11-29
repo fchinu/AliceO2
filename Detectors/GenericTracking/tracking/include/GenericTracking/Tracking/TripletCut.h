@@ -125,9 +125,10 @@ struct TripletFirstTerms {
   Scalar alongMiddle = 0.F;     ///< varR_b + varRPhi_b
 };
 
-/// \a firstLink: the first tracklet's link.
+/// \a firstMaterial, \a middlePhi, \a middleSecond: the first tracklet's
+/// `firstTripletMaterial` and where it put `b`.
 template <DetectorLayout Det>
-[[nodiscard]] GPUhdi() GPUAlwaysInline() TripletFirstTerms<Det> tripletFirstTerms(const IterationParameters<Det>& parameters, std::uint32_t firstLink, const PairPoint& first, const PairPoint& middle)
+[[nodiscard]] GPUhdi() GPUAlwaysInline() TripletFirstTerms<Det> tripletFirstTerms(const IterationParameters<Det>& parameters, const TripletMaterial& firstMaterial, std::uint32_t middlePhi, Scalar middleSecond, const PairPoint& first, const PairPoint& middle)
 {
   TripletFirstTerms<Det> terms;
   terms.chord = pairChord(first, middle).chord;
@@ -145,21 +146,11 @@ template <DetectorLayout Det>
   // fraction, the second link's with its largest from `b` (the half-width).
   // The middle node takes the iteration's kink allowance, so the window holds
   // the kinked triplets too (1 without one).
-  using Table = LinkMaterial<Det>;
-  const auto& material = *parameters.material;
-  const LayerID firstLayer = material.linkFrom[firstLink];
-  const LayerID middleLayer = material.linkTo[firstLink];
-  const Scalar middleSecond = Table::second(middleLayer, middle.r, middle.z);
-  const auto& node = material.node(middleLayer, middle.x, middle.y, middleSecond);
-  TripletMaterial partial;
-  partial.node = node.x;
-
-  partial.barrel = Detector<Det>::isBarrelLayer(middleLayer);
-  partial.first = material.gap(material.gapRow(firstLink, first.x, first.y, Table::second(firstLayer, first.r, first.z)), middleLayer, middleSecond);
-  partial = partial.withSpan();
-  terms.scattering = (middleScattering(partial, parameters.pairCut, terms.cosine) * parameters.graphKinkScale2) + gapScattering(partial.first, partial.first.m2, partial.spanLog, parameters.pairCut, terms.cosine);
-  terms.firstSpanX = partial.node + partial.first.x;
-  terms.middlePhi = static_cast<std::uint32_t>(LinkMaterial<Det>::phiBin(middle.x, middle.y, LinkMaterial<Det>::kGapPhi));
+  // The first tracklet's material holds no second gap yet: its span is the
+  // node's and the first gap's.
+  terms.scattering = (middleScattering(firstMaterial, parameters.pairCut, terms.cosine) * parameters.graphKinkScale2) + gapScattering(firstMaterial.first, firstMaterial.first.m2, firstMaterial.spanLog, parameters.pairCut, terms.cosine);
+  terms.firstSpanX = firstMaterial.node + firstMaterial.first.x;
+  terms.middlePhi = middlePhi;
   terms.middleSecond = middleSecond;
   terms.inFirst = 1.F / length;
   terms.zFirst = first.varZ * terms.inFirst * terms.inFirst;
@@ -168,6 +159,17 @@ template <DetectorLayout Det>
   terms.varZMiddle = middle.varZ;
   terms.alongMiddle = middle.varR + middle.varRPhi;
   return terms;
+}
+
+/// The same with the first tracklet's material looked up here; \a firstLink:
+/// the first tracklet's link.
+template <DetectorLayout Det>
+[[nodiscard]] GPUhdi() GPUAlwaysInline() TripletFirstTerms<Det> tripletFirstTerms(const IterationParameters<Det>& parameters, std::uint32_t firstLink, const PairPoint& first, const PairPoint& middle)
+{
+  std::uint32_t middlePhi = 0U;
+  Scalar middleSecond = 0.F;
+  const auto firstMaterial = firstTripletMaterial(*parameters.material, firstLink, first, middle, middlePhi, middleSecond);
+  return tripletFirstTerms(parameters, firstMaterial, middlePhi, middleSecond, first, middle);
 }
 
 /// The half-width of the dip-angle cut for the first tracklet `a -> b` and a
@@ -307,6 +309,7 @@ template <DetectorLayout Det>
   if (!(own < nominal.invBetaMomentum2)) {
     return true;
   }
+  countWork(WorkCounter::kTripletOwnRefits);
   PairCut cut = nominal;
   cut.invBetaMomentum2 = own;
   cut.logBeta2 = logOf(momentum * momentum / ((momentum * momentum) + nominal.mass2));
@@ -326,6 +329,10 @@ template <DetectorLayout Det>
 {
   if (!tripletCurvatureCompatible(parameters, material, chords, first.point, middle.point, third.point, middleScale)) {
     countWork(WorkCounter::kTripletCurvature);
+    // A retry takes the kink allowance, always above 1.
+    if (middleScale > 1.F) {
+      countWork(WorkCounter::kTripletRetryCurvature);
+    }
     return false;
   }
   countWork(WorkCounter::kTripletFits);
@@ -383,6 +390,7 @@ template <DetectorLayout Det>
   if (!(parameters.graphKinkScale2 > 1.F)) {
     return false;
   }
+  countWork(WorkCounter::kTripletRetries);
   if (!detail::tripletSpatiallyCompatible(parameters, material, first, middle, third, chords, parameters.graphKinkScale2, fit, terms, made, valid)) {
     return false;
   }

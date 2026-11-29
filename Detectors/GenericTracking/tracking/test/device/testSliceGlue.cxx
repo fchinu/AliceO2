@@ -109,7 +109,7 @@ BOOST_AUTO_TEST_CASE(ThePermutationIsTheHostOrder)
         // Every other tracklet one row past its range: ineligible.
         const std::uint32_t span = std::max(range.size(), 1U);
         const std::uint32_t target = (i % 2U == 0U) ? range.begin + (static_cast<std::uint32_t>(random()) % span) : range.end + (static_cast<std::uint32_t>(random()) % 7U);
-        emitter.emit(Tracklet{.source = row.row, .target = target, .link = link, .lambda = 0.F, .phi = 0.F});
+        emitter.emit(Tracklet{.source = row.row, .target = target, .link = link, .lambda = 0.F});
       }
     };
     BOOST_REQUIRE(runSerial(tracklets, generate) == StageStatus::kComplete);
@@ -217,7 +217,7 @@ BOOST_AUTO_TEST_CASE(ThePathBoundsAndPrunedPermutationMatchTheHost)
       const auto row = sources.row(element);
       for (std::uint32_t target = (row.layer + 1U) * 3U; target < (row.layer + 2U) * 3U; ++target) {
         if (graph != 0U && random() % 3U != 0U) {
-          outgoing[element].push_back(Tracklet{.source = row.row, .target = target, .link = static_cast<std::uint16_t>(row.layer), .lambda = 0.F, .phi = 0.F});
+          outgoing[element].push_back(Tracklet{.source = row.row, .target = target, .link = static_cast<std::uint16_t>(row.layer), .lambda = 0.F});
         }
       }
     }

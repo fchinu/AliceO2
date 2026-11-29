@@ -304,6 +304,18 @@ class TrackletStage
     Scalar scattering;
     Scalar spanX;    ///< x/X0 of the span from the vertex through the source (`sourceScattering`)
     Scalar highland; ///< its Highland factor `1 + 0.038 ln(spanX / beta^2)`, 0 without material
+    Scalar g2;       ///< the source's line from the vertex (`sourceLineFactor`), 1 for a source on the axis
+  };
+
+  /// A source's last gap and its part of the pair's own kink, per cached
+  /// vertex (`gapScattering`): a query's candidates come in the grid's order,
+  /// so that neighbours mostly share their target's gap. With the gap row of
+  /// the last link: a query's candidates share it.
+  struct BetweenMemo {
+    std::uint32_t link = ~0U;     ///< none yet
+    std::uint32_t gapRow = 0U;    ///< `gapRowAt` of the source on that link
+    std::uint32_t gapIndex = ~0U; ///< none yet
+    GapScattering part{};
   };
 
   struct VertexRange {
@@ -341,7 +353,8 @@ class TrackletStage
   template <typename Emitter>
   GPUhdi() void operator()(Index sourceElement, Emitter& emitter) const
   {
-    const auto test = [&](const SourceContext& source, const CompatibleVertex* cachedVertices, const BetweenSource<Det>& between, const QueryContext& query, const SecondRange* intervals, const MeasurementView& columns, Index targetRow) { expensive(source, cachedVertices, between, query, intervals, columns, targetRow, emitter); };
+    BetweenMemo memos[kVertexCapacity];
+    const auto test = [&](const SourceContext& source, const CompatibleVertex* cachedVertices, const BetweenSource<Det>& between, const QueryContext& query, const SecondRange* intervals, const MeasurementView& columns, Index targetRow) { expensive(source, cachedVertices, memos, between, query, intervals, columns, targetRow, emitter); };
     forEachCandidate(sourceElement, test);
   }
 
@@ -440,11 +453,17 @@ class TrackletStage
 
   /// The source of \a sourceElement in \a source and its vertices in
   /// \a cachedVertices (`kVertexCapacity` of them): false when it has no
-  /// query -- held exclusively by an earlier track, outside the slice's gate,
-  /// or with no vertex to pair through.
+  /// query -- on a layer without out-links in the iteration, held
+  /// exclusively by an earlier track, outside the slice's gate, or with no
+  /// vertex to pair through.
   [[nodiscard]] GPUhdi() GPUAlwaysInline() bool prepare(Index sourceElement, SourceContext& source, CompatibleVertex* cachedVertices) const
   {
     source.at = mSources->row(sourceElement);
+    // A layer this iteration links nowhere from makes no query: nothing of
+    // the row is read.
+    if (mParameters->outLinkOffsets[source.at.layer] == mParameters->outLinkOffsets[source.at.layer + 1U]) {
+      return false;
+    }
     // A row an earlier iteration's track holds exclusively is on no road of
     // this one; a shared one may still be.
     if (mUsed[source.at.row] == kExclusive) {
@@ -477,9 +496,11 @@ class TrackletStage
         break;
       }
       Scalar spanX = 0.F;
-      const Scalar scattering = sourceScattering<Det>(*mParameters->material, mParameters->pairCut, vertex, source.at.layer, source.point, source.phi, spanX);
-      const Scalar highland = spanX > 0.F ? 1.F + (0.038F * (logOf(spanX) - mParameters->pairCut.logBeta2)) : 0.F;
-      cachedVertices[source.cachedCount] = {.vertexIndex = i, .scattering = scattering, .spanX = spanX, .highland = highland};
+      Scalar logSpan = 0.F;
+      const Scalar scattering = sourceScattering<Det>(*mParameters->material, mParameters->pairCut, vertex, source.at.layer, source.point, source.phi, spanX, logSpan);
+      const Scalar highland = spanX > 0.F ? 1.F + (0.038F * (logSpan - mParameters->pairCut.logBeta2)) : 0.F;
+      const Scalar g2 = source.point.r > 0.F ? sourceLineFactor(vertex, source.point) : 1.F;
+      cachedVertices[source.cachedCount] = {.vertexIndex = i, .scattering = scattering, .spanX = spanX, .highland = highland, .g2 = g2};
       ++source.cachedCount;
     }
     if (source.cachedCount == 0U) {
@@ -551,10 +572,10 @@ class TrackletStage
   /// The hole test last: both tests have to pass and neither has a side
   /// effect, and the pair test refuses most rows.
   template <typename Columns, typename Emitter>
-  GPUhdi() void expensive(const SourceContext& source, const CompatibleVertex* cachedVertices, const BetweenSource<Det>& between, const QueryContext& query, const SecondRange* intervals, const Columns& columns, Index targetRow, Emitter& emitter) const
+  GPUhdi() void expensive(const SourceContext& source, const CompatibleVertex* cachedVertices, BetweenMemo* memos, const BetweenSource<Det>& between, const QueryContext& query, const SecondRange* intervals, const Columns& columns, Index targetRow, Emitter& emitter) const
   {
     const auto target = pairPointAt(columns, targetRow);
-    if (!testCandidate(source, cachedVertices, between, query, intervals, columns, targetRow, target)) {
+    if (!testCandidate(source, cachedVertices, memos, between, query, intervals, columns, targetRow, target)) {
       return;
     }
     emit(source.at.row, targetRow, query.linkIndex, source.point, target, emitter);
@@ -562,9 +583,10 @@ class TrackletStage
 
  public:
   /// `expensive`'s tests on \a target, the candidate's point: true where the
-  /// candidate is a tracklet (the test apart from the record).
+  /// candidate is a tracklet (the test apart from the record). \a memos: the
+  /// source's `BetweenMemo` per cached vertex, kept across its candidates.
   template <typename Columns>
-  [[nodiscard]] GPUhdi() bool testCandidate(const SourceContext& source, const CompatibleVertex* cachedVertices, const BetweenSource<Det>& between, const QueryContext& query, const SecondRange* intervals, const Columns& columns, Index targetRow, const PairPoint& target) const
+  [[nodiscard]] GPUhdi() bool testCandidate(const SourceContext& source, const CompatibleVertex* cachedVertices, BetweenMemo* memos, const BetweenSource<Det>& between, const QueryContext& query, const SecondRange* intervals, const Columns& columns, Index targetRow, const PairPoint& target) const
   {
     countLinkWork(query.linkIndex, LinkCounter::kCandidates);
     // A disc->disc query's own window is part of the acceptance: tested here,
@@ -589,7 +611,7 @@ class TrackletStage
         countWork(WorkCounter::kTrackletInWindow);
       }
     }
-    if (!accepted(source.at.layer, source.box, source.point, target, cachedVertices, source.cachedCount, source.uncachedRange, intervals, secondCoordinate<Det>(query.targetLayer, target.r, target.z), mParameters->betweenBound[query.linkIndex], query.linkIndex, query.targetLayer, between, inWindow)) {
+    if (!accepted(source.at.layer, source.box, source.point, target, cachedVertices, memos, source.cachedCount, source.uncachedRange, intervals, secondCoordinate<Det>(query.targetLayer, target.r, target.z), mParameters->betweenBound[query.linkIndex], query.linkIndex, query.targetLayer, between, inWindow)) {
       return false;
     }
     if (query.holes != 0U && segmentLeavesHole(query.holes, mParameters->barrelLayers, mParameters->layerSpans, source.point.r, source.point.z, target.r, target.z)) {
@@ -615,7 +637,6 @@ class TrackletStage
       .target = targetRow,
       .link = static_cast<std::uint16_t>(linkIndex),
       .lambda = atan2Of(dz, transverse),
-      .phi = atan2Of(dy, dx),
     };
   }
 
@@ -663,7 +684,7 @@ class TrackletStage
   /// (`betweenScattering`, from the link's gap at the pair's ends) is read
   /// only if it passes: the test only widens with the kink. \a link and
   /// \a targetLayer: the pair's link and its target's layer.
-  [[nodiscard]] GPUhdi() bool accepted(LayerID sourceLayer, const TimeEstPS& sourceBox, const PairPoint& source, const PairPoint& target, const CompatibleVertex* cachedVertices, std::uint32_t cachedCount, VertexRange uncachedRange, const SecondRange* intervals, Scalar targetSecond, Scalar betweenBound, std::uint32_t link, LayerID targetLayer, const BetweenSource<Det>& between, [[maybe_unused]] bool inWindow) const
+  [[nodiscard]] GPUhdi() bool accepted(LayerID sourceLayer, const TimeEstPS& sourceBox, const PairPoint& source, const PairPoint& target, const CompatibleVertex* cachedVertices, BetweenMemo* memos, std::uint32_t cachedCount, VertexRange uncachedRange, const SecondRange* intervals, Scalar targetSecond, Scalar betweenBound, std::uint32_t link, LayerID targetLayer, const BetweenSource<Det>& between, [[maybe_unused]] bool inWindow) const
   {
     if constexpr (!Origin) {
       // A leg from anywhere: outward from the source to the target, nothing
@@ -672,10 +693,26 @@ class TrackletStage
       return noTurnBetween(source, target);
     }
     // The pair's own kink, per vertex: its momentum follows the source's line from it.
-    const auto betweenOf = [&](const VertexSeed& vertex, Scalar spanX, Scalar highland) { return betweenScattering<Det>(*mParameters->material, mParameters->pairCut, between, link, targetLayer, vertex, source, target, spanX, highland); };
+    // Its gap's part from the memo when the last candidate's gap was the same.
+    const auto betweenOf = [&](Scalar spanX, Scalar highland, Scalar g2, BetweenMemo& memo) {
+      if (!(source.r > 0.F)) {
+        return PairScattering{};
+      }
+      const auto& material = *mParameters->material;
+      if (link != memo.link) {
+        memo.link = link;
+        memo.gapRow = material.gapRowAt(link, between.phiBin, between.second);
+      }
+      const std::uint32_t gapIndex = material.gapIndex(memo.gapRow, targetLayer, LinkMaterial<Det>::second(targetLayer, target.r, target.z));
+      if (gapIndex != memo.gapIndex) {
+        memo.gapIndex = gapIndex;
+        memo.part = gapScattering(material.gaps[gapIndex], mParameters->pairCut, spanX, highland);
+      }
+      return pairBetween(memo.part, mParameters->pairCut, g2, source, target);
+    };
     // What the pair tests compute of the two positions alone, once.
     const auto chord = pairChord(source, target);
-    const auto compatible = [&](const VertexSeed& vertex, Scalar scattering, Scalar spanX, Scalar highland) {
+    const auto compatible = [&](const VertexSeed& vertex, Scalar scattering, Scalar spanX, Scalar highland, Scalar g2, BetweenMemo& memo) {
       const auto& cut = mParameters->pairCut;
       // Counting only: the cascade's stages split by the window.
       const auto countStages = [&](Scalar betweenScatter) {
@@ -702,7 +739,7 @@ class TrackletStage
         }
         return false;
       }
-      const auto own = betweenOf(vertex, spanX, highland);
+      const auto own = betweenOf(spanX, highland, g2, memo);
       countStages(own.between);
       return pairCompatible(cut, vertex, source, scattering * own.sourceScale, target, chord, own.between);
     };
@@ -714,7 +751,7 @@ class TrackletStage
       }
       const auto& cached = cachedVertices[i];
       const auto& vertex = mVertices[cached.vertexIndex];
-      if (compatible(vertex, cached.scattering, cached.spanX, cached.highland)) {
+      if (compatible(vertex, cached.scattering, cached.spanX, cached.highland, cached.g2, memos[i])) {
         return true;
       }
     }
@@ -725,8 +762,10 @@ class TrackletStage
           continue;
         }
         Scalar spanX = 0.F;
-        const Scalar scattering = sourceScattering<Det>(*mParameters->material, mParameters->pairCut, vertex, sourceLayer, source, atan2Of(source.y, source.x), spanX);
-        if (compatible(vertex, scattering, spanX, spanX > 0.F ? 1.F + (0.038F * (logOf(spanX) - mParameters->pairCut.logBeta2)) : 0.F)) {
+        Scalar logSpan = 0.F;
+        const Scalar scattering = sourceScattering<Det>(*mParameters->material, mParameters->pairCut, vertex, sourceLayer, source, atan2Of(source.y, source.x), spanX, logSpan);
+        BetweenMemo memo;
+        if (compatible(vertex, scattering, spanX, spanX > 0.F ? 1.F + (0.038F * (logSpan - mParameters->pairCut.logBeta2)) : 0.F, source.r > 0.F ? sourceLineFactor(vertex, source) : 1.F, memo)) {
           return true;
         }
       }

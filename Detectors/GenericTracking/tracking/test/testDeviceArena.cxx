@@ -125,7 +125,7 @@ BOOST_AUTO_TEST_CASE(ScopesInvalidateOnlyWhatTheyRewind)
 BOOST_AUTO_TEST_CASE(ColumnAllocationIsTransactional)
 {
   Host host;
-  DeviceArena arena{host.runtime, host.block(800U)};
+  DeviceArena arena{host.runtime, host.block(600U)};
   const auto used = arena.used();
   DeviceColumns<TrackletT> columns;
   BOOST_TEST(!columns.allocate(arena, 1U));

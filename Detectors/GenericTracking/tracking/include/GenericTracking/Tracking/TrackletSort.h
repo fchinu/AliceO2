@@ -136,7 +136,6 @@ inline void sortTrackletSegmentOnHost(const TrackletView& tracklets, std::uint32
       .target = tracklets.target[at],
       .link = tracklets.link[at],
       .lambda = tracklets.lambda[at],
-      .phi = tracklets.phi[at],
     };
   }
   std::ranges::sort(records, [](const Tracklet& a, const Tracklet& b) { return trackletBefore(a, b); });
@@ -146,7 +145,6 @@ inline void sortTrackletSegmentOnHost(const TrackletView& tracklets, std::uint32
     tracklets.target[at] = records[i].target;
     tracklets.link[at] = records[i].link;
     tracklets.lambda[at] = records[i].lambda;
-    tracklets.phi[at] = records[i].phi;
   }
 }
 

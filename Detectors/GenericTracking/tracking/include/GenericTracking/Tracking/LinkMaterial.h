@@ -257,7 +257,10 @@ struct LinkMaterial {
 
   /// The gap of row \a row (`gapRow`) toward a target on layer \a target
   /// with second coordinate \a second.
-  [[nodiscard]] GPUhdi() GPUAlwaysInline() const MaterialGap& gap(std::uint32_t row, LayerID target, Scalar second) const { return gaps[row + static_cast<std::uint32_t>(layerSecond[target].bin(second, kSecond))]; }
+  [[nodiscard]] GPUhdi() GPUAlwaysInline() const MaterialGap& gap(std::uint32_t row, LayerID target, Scalar second) const { return gaps[gapIndex(row, target, second)]; }
+
+  /// The index in `gaps` of that gap.
+  [[nodiscard]] GPUhdi() GPUAlwaysInline() std::uint32_t gapIndex(std::uint32_t row, LayerID target, Scalar second) const { return row + static_cast<std::uint32_t>(layerSecond[target].bin(second, kSecond)); }
 
   [[nodiscard]] GPUhdi() GPUAlwaysInline() float rowMax(std::uint32_t row) const { return gapRowMax[row / kSecond]; }
 

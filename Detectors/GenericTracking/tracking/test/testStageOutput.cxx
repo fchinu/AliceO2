@@ -87,7 +87,7 @@ struct LayeredDependencyGenerator {
     values[element] = value;
     if (element % 5U != 0U) {
       for (Index ordinal = 0U; ordinal < 4U; ++ordinal) {
-        emitter.emit(Tracklet{.source = element, .target = value, .link = 0U, .lambda = 0.F, .phi = static_cast<Scalar>(ordinal)});
+        emitter.emit(Tracklet{.source = element, .target = value, .link = 0U, .lambda = static_cast<Scalar>(ordinal)});
       }
     }
   }
@@ -105,7 +105,6 @@ BOOST_AUTO_TEST_CASE(EveryColumnReadsBackThroughItsOwnField)
     .target = 0xB2B2B2B2U,
     .link = 0xC3C3U,
     .lambda = std::bit_cast<Scalar>(0x3ED4D4D4U),
-    .phi = std::bit_cast<Scalar>(0xBEE5E5E5U),
   };
   const auto memory = freshPool();
   BoundedColumns<TrackletT> columns;
@@ -125,18 +124,16 @@ BOOST_AUTO_TEST_CASE(EveryColumnReadsBackThroughItsOwnField)
     BOOST_TEST(view.target[i] == sentinel.target);
     BOOST_TEST(view.link[i] == sentinel.link + i);
     BOOST_TEST(sameBits(view.lambda[i], sentinel.lambda));
-    BOOST_TEST(sameBits(view.phi[i], sentinel.phi));
 
     BOOST_TEST(constView.source[i] == view.source[i]);
     BOOST_TEST(constView.target[i] == view.target[i]);
     BOOST_TEST(constView.link[i] == view.link[i]);
     BOOST_TEST(sameBits(constView.lambda[i], view.lambda[i]));
-    BOOST_TEST(sameBits(constView.phi[i], view.phi[i]));
 
     const Tracklet back = columns.read(i);
     BOOST_TEST(back.source == view.source[i]);
     BOOST_TEST(back.link == view.link[i]);
-    BOOST_TEST(sameBits(back.phi, sentinel.phi));
+    BOOST_TEST(sameBits(back.lambda, sentinel.lambda));
   }
 }
 
@@ -308,7 +305,7 @@ BOOST_AUTO_TEST_CASE(AColumnSetGrowsAllOrNothing)
     BOOST_TEST(columns.size() == 0U);
     columns.resize(10U);
     BOOST_TEST(columns.size() == 10U);
-    columns.write(9U, Tracklet{.source = 1U, .target = 2U, .link = 3U, .lambda = 0.5F, .phi = 0.25F});
+    columns.write(9U, Tracklet{.source = 1U, .target = 2U, .link = 3U, .lambda = 0.5F});
     BOOST_TEST(columns.read(9U).link == 3U);
   }
   BOOST_TEST(bounded.getUsedMemory() == 0U);
@@ -400,7 +397,7 @@ BOOST_AUTO_TEST_CASE(LayeredGenerationHonoursDependenciesAndCanonicalPlacement)
           for (Index ordinal = 0U; ordinal < 4U; ++ordinal) {
             BOOST_TEST(view.source[placed] == element);
             BOOST_TEST(view.target[placed] == expected);
-            BOOST_TEST(view.phi[placed] == static_cast<Scalar>(ordinal));
+            BOOST_TEST(view.lambda[placed] == static_cast<Scalar>(ordinal));
             ++placed;
           }
         }

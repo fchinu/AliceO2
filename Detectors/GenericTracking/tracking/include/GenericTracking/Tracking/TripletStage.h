@@ -99,6 +99,13 @@ class TripletStage
     Scalar middleSecond = 0.F;
   };
 
+  /// The second gap's row of a first tracklet's middle on the last link
+  /// (`gapRowAt`): a window's candidates share their link.
+  struct GapRowMemo {
+    std::uint32_t link = ~0U; ///< none yet
+    std::uint32_t gapRow = 0U;
+  };
+
   template <typename Emitter>
   GPUhdi() void operator()(Index element, Emitter& emitter) const
   {
@@ -106,10 +113,11 @@ class TripletStage
     if (!prepareFirst(element, context)) {
       return;
     }
+    GapRowMemo memo;
     const auto one = [&](Index candidateIndex) {
       TripletFitResult fit;
       bool kinked = false;
-      if (testCandidate(context, candidateIndex, fit, kinked)) {
+      if (testCandidate(context, candidateIndex, memo, fit, kinked)) {
         emitter.emit(record(context, candidateIndex, fit, kinked));
       }
     };
@@ -157,7 +165,7 @@ class TripletStage
   GPUhdi() void forEachWindowCandidate(const FirstContext& context, Body& body) const
   {
     // The dip-angle window's first-tracklet part, once for every out-link.
-    const auto firstTerms = tripletFirstTerms(*mParameters, mTracklets.link[context.firstIndex], context.first.point, context.middle.point);
+    const auto firstTerms = tripletFirstTerms(*mParameters, context.material, context.middlePhi, context.middleSecond, context.first.point, context.middle.point);
     for (auto out = mParameters->outLinkOffsets[context.middleLayer]; out < mParameters->outLinkOffsets[context.middleLayer + 1U]; ++out) {
       const std::uint32_t secondLink = mParameters->outLinkIndices[out];
       const Index linkBegin = lowerBoundLink(context.begin, context.end, secondLink);
@@ -190,13 +198,15 @@ class TripletStage
 
   /// One candidate's cuts: the path, the time, the curvature and the fit
   /// (`tripletCompatible`, with the kinked retry); \a fit and \a kinked where
-  /// it passes.
-  [[nodiscard]] GPUhdi() bool testCandidate(const FirstContext& context, Index candidateIndex, TripletFitResult& fit, bool& kinked) const
+  /// it passes. \a memo: the first tracklet's `GapRowMemo`, kept across its
+  /// candidates.
+  [[nodiscard]] GPUhdi() bool testCandidate(const FirstContext& context, Index candidateIndex, GapRowMemo& memo, TripletFitResult& fit, bool& kinked) const
   {
     countWork(WorkCounter::kTripletWindow);
     const LayerID targetLayer = mParameters->linkTargets[mTracklets.link[candidateIndex]];
     const auto suffix = measurementSuffix(mPaths, *mSources, mParameters->roadEndLayers, targetLayer, mTracklets.target[candidateIndex]);
     if (suffix == 0U || context.prefix + 1U + suffix < mPaths.minClusters) {
+      countWork(WorkCounter::kTripletPathRefused);
       return false;
     }
     const auto third = timedPointAt(mFrame->measurements(), mTracklets.target[candidateIndex]);
@@ -212,7 +222,12 @@ class TripletStage
     KinkTerms terms;
     kinked = false;
     TripletMaterial material = context.material;
-    material.second = secondGap(*mParameters->material, mTracklets.link[candidateIndex], context.middlePhi, context.middleSecond, third.point);
+    const std::uint32_t secondLink = mTracklets.link[candidateIndex];
+    if (secondLink != memo.link) {
+      memo.link = secondLink;
+      memo.gapRow = mParameters->material->gapRowAt(secondLink, context.middlePhi, context.middleSecond);
+    }
+    material.second = secondGapAt(*mParameters->material, secondLink, memo.gapRow, third.point);
     material = material.withSpan();
     return tripletCompatible(*mParameters, material, context.first, context.middle, third, fit, terms, kinked);
   }

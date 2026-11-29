@@ -32,7 +32,7 @@ template <std::ranges::input_range A, std::ranges::input_range B>
 }
 
 /// Whether two tracklets are the same, their floats to the bit.
-[[nodiscard]] inline bool sameTracklet(const Tracklet& a, const Tracklet& b) { return a.source == b.source && a.target == b.target && a.link == b.link && sameBits(a.lambda, b.lambda) && sameBits(a.phi, b.phi); }
+[[nodiscard]] inline bool sameTracklet(const Tracklet& a, const Tracklet& b) { return a.source == b.source && a.target == b.target && a.link == b.link && sameBits(a.lambda, b.lambda); }
 
 /// Compare the element-to-output mapping shared by every StageOutput.
 template <typename Output>

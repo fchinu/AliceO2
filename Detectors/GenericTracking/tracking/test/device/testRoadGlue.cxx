@@ -136,7 +136,7 @@ Graph ladder(const IterationParameters<Det>& iteration, std::uint32_t levels)
   std::vector<std::uint32_t> first(tripletCount);
   std::vector<std::vector<std::uint32_t>> predecessors(tripletCount);
   for (std::uint32_t triplet = 0; triplet < 2U * levels; ++triplet) {
-    tracklets[triplet] = Tracklet{.source = coreRow, .target = coreRow, .link = 0U, .lambda = 0.F, .phi = 0.F};
+    tracklets[triplet] = Tracklet{.source = coreRow, .target = coreRow, .link = 0U, .lambda = 0.F};
     first[triplet] = triplet;
     if (triplet >= 2U) {
       const std::uint32_t below = ((triplet / 2U) - 1U) * 2U;
@@ -161,7 +161,7 @@ BOOST_AUTO_TEST_CASE(RandomGraphsGiveTheHostsRoads)
       const auto link = static_cast<std::uint16_t>(static_cast<std::uint32_t>(random()) % nLinks<Det>);
       const auto layer = static_cast<std::uint32_t>(iteration.linkSources[link]);
       const auto source = (layer * kRowsPerLayer) + (static_cast<std::uint32_t>(random()) % kRowsPerLayer);
-      tracklet = Tracklet{.source = source, .target = source, .link = link, .lambda = 0.F, .phi = 0.F};
+      tracklet = Tracklet{.source = source, .target = source, .link = link, .lambda = 0.F};
     }
     std::vector<std::uint32_t> first(tripletCount);
     std::vector<std::vector<std::uint32_t>> predecessors(tripletCount);
@@ -197,7 +197,7 @@ BOOST_AUTO_TEST_CASE(NoStartsGiveOneOffset)
   const auto iteration = parameters();
   BOOST_REQUIRE(iteration.minRoadStartLevel > 1U);
   const auto coreRow = static_cast<std::uint32_t>(iteration.linkSources[0]) * kRowsPerLayer;
-  const std::vector<Tracklet> tracklets(4U, Tracklet{.source = coreRow, .target = coreRow, .link = 0U, .lambda = 0.F, .phi = 0.F});
+  const std::vector<Tracklet> tracklets(4U, Tracklet{.source = coreRow, .target = coreRow, .link = 0U, .lambda = 0.F});
   const auto input = graph(iteration, tracklets, {0U, 1U, 2U, 3U}, std::vector<std::vector<std::uint32_t>>(4U));
   BOOST_TEST((compare(iteration, input) == StageStatus::kComplete));
   RoadCount host;

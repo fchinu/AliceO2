@@ -123,13 +123,13 @@ BOOST_AUTO_TEST_CASE(CopyColumnsAtOffsets)
   Device device;
   std::vector<Tracklet> records(1000U);
   for (std::uint32_t i = 0; i < records.size(); ++i) {
-    records[i] = Tracklet{.source = i, .target = 2U * i, .link = static_cast<std::uint16_t>(i % 7U), .lambda = 0.001F * static_cast<float>(i), .phi = -0.5F};
+    records[i] = Tracklet{.source = i, .target = 2U * i, .link = static_cast<std::uint16_t>(i % 7U), .lambda = 0.001F * static_cast<float>(i)};
   }
   const auto source = recordsOf<TrackletT>(records);
   std::vector<Tracklet> destination;
   BOOST_REQUIRE((kernels().copyColumns(*device.runtime, device.stream, *device.arena, *source, 250U, 600U, 100U, 400U, destination) == StageStatus::kComplete));
   BOOST_REQUIRE(destination.size() == 600U);
-  const Tracklet untouched{.source = ~0U, .target = ~0U, .link = 0xFFFFU, .lambda = std::bit_cast<float>(~0U), .phi = std::bit_cast<float>(~0U)};
+  const Tracklet untouched{.source = ~0U, .target = ~0U, .link = 0xFFFFU, .lambda = std::bit_cast<float>(~0U)};
   for (std::size_t row = 0; row < destination.size(); ++row) {
     const bool copied = row >= 100U && row < 500U;
     BOOST_TEST(sameTracklet(destination[row], copied ? records[row - 100U + 250U] : untouched), "row " << row);
@@ -145,7 +145,7 @@ BOOST_AUTO_TEST_CASE(ColumnChunksGatherInOrder)
 {
   std::vector<Tracklet> records(1000U);
   for (std::uint32_t i = 0; i < records.size(); ++i) {
-    records[i] = Tracklet{.source = i, .target = 3U * i, .link = static_cast<std::uint16_t>(i % 11U), .lambda = 0.01F * static_cast<float>(i), .phi = 1.F};
+    records[i] = Tracklet{.source = i, .target = 3U * i, .link = static_cast<std::uint16_t>(i % 11U), .lambda = 0.01F * static_cast<float>(i)};
   }
   const auto source = recordsOf<TrackletT>(records);
   const std::vector<std::uint32_t> chunkRows{100U, 0U, 350U, 1U, 549U};

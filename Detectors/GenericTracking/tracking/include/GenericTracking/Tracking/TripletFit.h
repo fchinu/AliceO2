@@ -526,8 +526,10 @@ template <DetectorLayout Det>
   const LayerID first = material.linkFrom[abLink];
   const LayerID middle = material.linkTo[abLink];
   middleSecond = Table::second(middle, b.r, b.z);
-  middlePhi = static_cast<std::uint32_t>(Table::phiBin(b.x, b.y, Table::kGapPhi));
-  const auto& node = material.node(middle, b.x, b.y, middleSecond);
+  // One azimuth of `b` for both of its bins: the gaps' and the node's.
+  const Scalar bPhi = atan2Of(b.y, b.x);
+  middlePhi = static_cast<std::uint32_t>(Table::phiBinOf(bPhi, Table::kGapPhi));
+  const auto& node = material.nodeAt(middle, bPhi, middleSecond);
   const TripletMaterial out{
     .node = node.x,
     .barrel = Detector<Det>::isBarrelLayer(middle),
@@ -537,13 +539,21 @@ template <DetectorLayout Det>
   return out.withSpan();
 }
 
-/// The second gap of a triplet whose first tracklet `firstTripletMaterial`
-/// gave \a middlePhi and \a middleSecond, on \a bcLink to \a c.
+/// The second gap of a triplet on \a bcLink to \a c, from the gap row
+/// \a gapRow of its middle on that link (`gapRowAt`).
+template <DetectorLayout Det>
+[[nodiscard]] GPUhdi() GPUAlwaysInline() const MaterialGap& secondGapAt(const LinkMaterial<Det>& material, std::uint32_t bcLink, std::uint32_t gapRow, const PairPoint& c)
+{
+  const LayerID third = material.linkTo[bcLink];
+  return material.gap(gapRow, third, LinkMaterial<Det>::second(third, c.r, c.z));
+}
+
+/// The same for a first tracklet whose `firstTripletMaterial` gave
+/// \a middlePhi and \a middleSecond.
 template <DetectorLayout Det>
 [[nodiscard]] GPUhdi() GPUAlwaysInline() const MaterialGap& secondGap(const LinkMaterial<Det>& material, std::uint32_t bcLink, std::uint32_t middlePhi, Scalar middleSecond, const PairPoint& c)
 {
-  const LayerID third = material.linkTo[bcLink];
-  return material.gap(material.gapRowAt(bcLink, middlePhi, middleSecond), third, LinkMaterial<Det>::second(third, c.r, c.z));
+  return secondGapAt(material, bcLink, material.gapRowAt(bcLink, middlePhi, middleSecond), c);
 }
 
 /// The space-angle scattering variance of the middle layer's node, at pT_min

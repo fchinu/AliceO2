@@ -53,11 +53,10 @@ namespace o2::gtrk
 // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members)
 template <template <class> class C>
 struct TrackletT {
-  MEMLAYOUT_APPLY(TrackletT, source, target, link, lambda, phi)
+  MEMLAYOUT_APPLY(TrackletT, source, target, link, lambda)
   C<std::uint32_t> source, target; ///< global measurement rows
   C<std::uint16_t> link;           ///< index into Det::layerLinks
   C<Scalar> lambda;                ///< atan2(dz, transverse chord), source to target, in [-pi/2, pi/2]
-  C<Scalar> phi;                   ///< atan2(dy, dx) of the chord, source to target, in [-pi, pi]
 };
 // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 
