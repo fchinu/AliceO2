@@ -43,10 +43,8 @@
 #endif
 
 // The libraries' full-precision float sine and cosine, called directly where
-// fast math would substitute the approximations (`preciseSinOf`).
+// fast math would substitute the approximation (`preciseSincosOf`).
 #if defined(__CUDACC__) && !defined(__HIPCC__)
-extern "C" __device__ float __nv_sinf(float);
-extern "C" __device__ float __nv_cosf(float);
 extern "C" __device__ void __nv_sincosf(float, float*, float*);
 #endif
 
@@ -182,36 +180,11 @@ GPUhdi() GPUAlwaysInline() void sincosOf(double x, double& s, double& c)
 #endif
 }
 
-/// sin and cos to the library's full precision, also on the devices: where a
-/// small angle's sine is divided by the angle (`sinc` and its kin) or a
-/// direction is evaluated for the plane solve. Under CUDA's -use_fast_math
-/// and HIP's -ffast-math `sinf` and `cosf` become the hardware approximations;
-/// CUDA's has an absolute error of about 2e-7 whatever the argument, which is
-/// harmless for an angle of order one (`sinOf`) and every digit of sin(x)/x
-/// for a small turn. HIP's `sincosf` stays the precise one under -ffast-math.
-/// The double functions are precise already.
-GPUhdi() GPUAlwaysInline() float preciseSinOf(float x)
-{
-#if defined(__CUDA_ARCH__) && !defined(GPUCA_DETERMINISTIC_MODE)
-  return __nv_sinf(x);
-#elif defined(__HIP_DEVICE_COMPILE__) && !defined(GPUCA_DETERMINISTIC_MODE)
-  return __ocml_sin_f32(x);
-#else
-  return sinOf(x);
-#endif
-}
-
-GPUhdi() GPUAlwaysInline() float preciseCosOf(float x)
-{
-#if defined(__CUDA_ARCH__) && !defined(GPUCA_DETERMINISTIC_MODE)
-  return __nv_cosf(x);
-#elif defined(__HIP_DEVICE_COMPILE__) && !defined(GPUCA_DETERMINISTIC_MODE)
-  return __ocml_cos_f32(x);
-#else
-  return cosOf(x);
-#endif
-}
-
+/// sin and cos to the library's full precision, also on the devices: the plane
+/// solve's direction (`propagate`). Under CUDA's -use_fast_math `sincosf`
+/// becomes the hardware approximation, with an absolute error of about 2e-7
+/// whatever the argument; HIP's `sincosf` stays the precise one under
+/// -ffast-math.
 GPUhdi() GPUAlwaysInline() void preciseSincosOf(float x, float& s, float& c)
 {
 #if defined(__CUDA_ARCH__) && !defined(GPUCA_DETERMINISTIC_MODE)
@@ -220,10 +193,6 @@ GPUhdi() GPUAlwaysInline() void preciseSincosOf(float x, float& s, float& c)
   sincosOf(x, s, c);
 #endif
 }
-
-GPUhdi() GPUAlwaysInline() double preciseSinOf(double x) { return sinOf(x); }
-GPUhdi() GPUAlwaysInline() double preciseCosOf(double x) { return cosOf(x); }
-GPUhdi() GPUAlwaysInline() void preciseSincosOf(double x, double& s, double& c) { sincosOf(x, s, c); }
 
 /// An angle brought to [-pi, pi] by whole turns, any number of them, with pi
 /// in T's own precision (as std::remainder by 2 pi): the nearest whole number
