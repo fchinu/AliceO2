@@ -720,11 +720,7 @@ struct PairChord {
   };
 }
 
-namespace detail
-{
-
-/// `addLongitudinalPairTerms`'s body, inlined into it and into `longitudinalPasses`.
-GPUhdi() GPUAlwaysInline() void longitudinalPairTerms(PairTerms& terms, const PairCut& cut, const VertexSeed& vertex, const PairPoint& source, Scalar sourceScatter, const PairPoint& target, const PairChord& pair, Scalar betweenScatter)
+GPUhdi() void addLongitudinalPairTerms(PairTerms& terms, const PairCut& cut, const VertexSeed& vertex, const PairPoint& source, Scalar sourceScatter, const PairPoint& target, const PairChord& pair, Scalar betweenScatter = 0.F)
 {
   const auto geometry = detail::arcPairGeometry(source, target, pair.cross, pair.chord, cut.maxCurvature);
   const Scalar dzSource = source.z - vertex.z;
@@ -770,94 +766,6 @@ GPUhdi() GPUAlwaysInline() void longitudinalPairTerms(PairTerms& terms, const Pa
                           ((o2::gpu::CAMath::Square(geometry.source.value) + o2::gpu::CAMath::Square(dzSource)) * betweenScatter);
 }
 
-/// Bounds on what `longitudinalPairTerms` computes, without the arcs' asin and derivatives: the
-/// collinearity's distance from zero from below (\a dMin2, squared) and its variance from above (\a
-/// varMax). With F(x) = asin(x)/x = sum A_m x^(2m), A_m > 0, A_0 = 1, A_1 = 1/6, an arc s = r F(kappa r / 2)
-/// lies in [r (1 + y/6), r (1 + y/6 + (pi/2 - 7/6) y^2)], y = (kappa r / 2)^2 <= 1 -- the small-argument
-/// series `asinOverArgumentWithDerivative` uses too; D = s_i dz_j - s_j dz_i is at least the distance of
-/// its range over those brackets from zero. var(D) is at most its z and scattering terms at the brackets'
-/// extremes plus its transverse terms with |g| <= |dz| ds/dr + |Q| |grad kappa|: ds/dr = 1/sqrt(1 - y) <=
-/// 1/(1 - y), |ds/dkappa| = r^2 |F'|/2 <= r^2 x / (6 (1 - y)^2) (F'/x = sum 2m A_m y^(m-1), 2m A_m <= m/3),
-/// the curvature's gradient as `longitudinalPairTerms` has it, each point's two variances by their larger
-/// and the vertex's by (|g_i| + |g_j|)^2. Not \a valid at y >= 1 (an arc at its turn) or y not finite.
-///
-/// Rounding: the full test and these bounds each take a few tens of float operations, so each side is off
-/// its real value by at most some tens of ulps (2^-24) relative to the magnitudes involved -- the arcs'
-/// asinf and divisions included, and the cancellations (D, the arc gap, the gradients' sums) relative to
-/// their terms' magnitudes, which the bounds take. The brackets are widened by 2^-16 (256 ulps) on each
-/// side, which moves D's range by more than those errors on D, and the comparison takes var(D) larger by
-/// 2^-10, more than its relative rounding: a pair the float full test passes is never refused.
-struct LongitudinalBounds {
-  bool valid;
-  Scalar dMin2;
-  Scalar varMax;
-};
-
-[[nodiscard]] GPUhdi() GPUAlwaysInline() LongitudinalBounds longitudinalBounds(const PairCut& cut, const VertexSeed& vertex, const PairPoint& source, Scalar sourceScatter, const PairPoint& target, const PairChord& pair, Scalar betweenScatter)
-{
-  const Scalar curvatureScale = 2.F / (source.r * target.r * pair.chord);
-  const Scalar measured = o2::gpu::CAMath::Abs(curvatureScale * pair.cross);
-  const bool bounded = !(measured <= cut.maxCurvature);
-  const Scalar kappa = bounded ? cut.maxCurvature : measured;
-  const Scalar xi = 0.5F * kappa * source.r;
-  const Scalar xj = 0.5F * kappa * target.r;
-  const Scalar yi = xi * xi;
-  const Scalar yj = xj * xj;
-  if (!(yi < 1.F) || !(yj < 1.F)) {
-    return {.valid = false, .dMin2 = 0.F, .varMax = 0.F};
-  }
-  constexpr Scalar kRemainder = 1.5707963267948966F - (7.F / 6.F);
-  constexpr Scalar kDown = 1.F - 0x1p-16F;
-  constexpr Scalar kUp = 1.F + 0x1p-16F;
-  const Scalar li = source.r * (1.F + (yi * (1.F / 6.F))) * kDown;
-  const Scalar hi = source.r * (1.F + (yi * (1.F / 6.F)) + (kRemainder * yi * yi)) * kUp;
-  const Scalar lj = target.r * (1.F + (yj * (1.F / 6.F))) * kDown;
-  const Scalar hj = target.r * (1.F + (yj * (1.F / 6.F)) + (kRemainder * yj * yj)) * kUp;
-  const Scalar a = target.z - vertex.z;
-  const Scalar b = source.z - vertex.z;
-  const Scalar ai1 = a * li;
-  const Scalar ai2 = a * hi;
-  const Scalar bj1 = b * lj;
-  const Scalar bj2 = b * hj;
-  const Scalar dLow = o2::gpu::CAMath::Min(ai1, ai2) - o2::gpu::CAMath::Max(bj1, bj2);
-  const Scalar dHigh = o2::gpu::CAMath::Max(ai1, ai2) - o2::gpu::CAMath::Min(bj1, bj2);
-  const Scalar dMin = dLow > 0.F ? dLow : (dHigh < 0.F ? -dHigh : 0.F);
-  const Scalar gap = o2::gpu::CAMath::Max(o2::gpu::CAMath::Abs(lj - hi), o2::gpu::CAMath::Abs(hj - li));
-  const Scalar dz = target.z - source.z;
-  const Scalar zTerms = (hj * hj * source.varZ) + (hi * hi * target.varZ) + (gap * gap * vertex.varZ) + (((gap * gap) + (dz * dz)) * sourceScatter) + (((hi * hi) + (b * b)) * betweenScatter);
-  const Scalar arcRadialI = 1.F / (1.F - yi);
-  const Scalar arcRadialJ = 1.F / (1.F - yj);
-  Scalar gradientI = o2::gpu::CAMath::Abs(a) * arcRadialI;
-  Scalar gradientJ = o2::gpu::CAMath::Abs(b) * arcRadialJ;
-  if (!bounded) {
-    const Scalar arcCurvatureI = source.r * source.r * xi * arcRadialI * arcRadialI * (1.F / 6.F);
-    const Scalar arcCurvatureJ = target.r * target.r * xj * arcRadialJ * arcRadialJ * (1.F / 6.F);
-    const Scalar curvatureD = (o2::gpu::CAMath::Abs(a) * arcCurvatureI) + (o2::gpu::CAMath::Abs(b) * arcCurvatureJ);
-    const Scalar dot = (source.x * target.x) + (source.y * target.y);
-    const Scalar invChord2 = 1.F / pair.chord2;
-    const Scalar turn = curvatureScale * o2::gpu::CAMath::Abs((pair.cross * pair.cross * invChord2) - dot);
-    gradientI += curvatureD * ((kappa * o2::gpu::CAMath::Abs(dot - (source.r * source.r)) * invChord2) + turn) / source.r;
-    gradientJ += curvatureD * ((kappa * o2::gpu::CAMath::Abs(dot - (target.r * target.r)) * invChord2) + turn) / target.r;
-  }
-  const Scalar transverse = (o2::gpu::CAMath::Max(source.varR, source.varRPhi) * gradientI * gradientI) + (o2::gpu::CAMath::Max(target.varR, target.varRPhi) * gradientJ * gradientJ) + (vertex.varTransverse * (gradientI + gradientJ) * (gradientI + gradientJ));
-  return {.valid = true, .dMin2 = dMin * dMin, .varMax = zTerms + transverse};
-}
-
-/// True where the pair surely fails `longitudinalCompatible` (`longitudinalBounds`); false where the bounds
-/// are not finite (a comparison with NaN), so such pairs take the full test.
-[[nodiscard]] GPUhdi() GPUAlwaysInline() bool longitudinalRefused(const PairCut& cut, const VertexSeed& vertex, const PairPoint& source, Scalar sourceScatter, const PairPoint& target, const PairChord& pair, Scalar betweenScatter)
-{
-  const auto bounds = longitudinalBounds(cut, vertex, source, sourceScatter, target, pair, betweenScatter);
-  return bounds.valid && bounds.dMin2 > cut.nSigma * cut.nSigma * bounds.varMax * (1.F + 0x1p-10F);
-}
-
-} // namespace detail
-
-GPUhdi() void addLongitudinalPairTerms(PairTerms& terms, const PairCut& cut, const VertexSeed& vertex, const PairPoint& source, Scalar sourceScatter, const PairPoint& target, const PairChord& pair, Scalar betweenScatter = 0.F)
-{
-  detail::longitudinalPairTerms(terms, cut, vertex, source, sourceScatter, target, pair, betweenScatter);
-}
-
 /// Curvature at most the iteration's bound plus n sigma, with no turning point
 /// between the two: a looper's legs are found separately. The bound is
 /// `maxCurvature`: without a pT cut infinite, and every such pair passes; at
@@ -872,26 +780,6 @@ GPUhdi() void addLongitudinalPairTerms(PairTerms& terms, const PairCut& cut, con
 /// Collinear with the vertex within n sigma.
 [[nodiscard]] GPUhdi() GPUAlwaysInline() bool longitudinalCompatible(const PairCut& cut, const PairTerms& terms) { return terms.collinearity2 <= cut.nSigma * cut.nSigma * terms.varCollinearity; }
 
-/// The longitudinal test of a pair past the transverse one: the necessary condition
-/// (`detail::longitudinalRefused`) first, the terms only where it does not refuse; one call, out of line.
-[[nodiscard]] GPUhdi() bool longitudinalPasses(const PairCut& cut, const VertexSeed& vertex, const PairPoint& source, Scalar sourceScatter, const PairPoint& target, const PairChord& pair, Scalar betweenScatter)
-{
-  if (detail::longitudinalRefused(cut, vertex, source, sourceScatter, target, pair, betweenScatter)) {
-    countWork(WorkCounter::kPairLongitudinalRefused);
-    if constexpr (kWorkCounters) {
-      PairTerms terms;
-      detail::longitudinalPairTerms(terms, cut, vertex, source, sourceScatter, target, pair, betweenScatter);
-      if (longitudinalCompatible(cut, terms)) {
-        countWork(WorkCounter::kPairLongitudinalRefusedWrong);
-      }
-    }
-    return false;
-  }
-  PairTerms terms;
-  detail::longitudinalPairTerms(terms, cut, vertex, source, sourceScatter, target, pair, betweenScatter);
-  return longitudinalCompatible(cut, terms);
-}
-
 /// Always inlined (see `transversePairTerms`); the longitudinal half stays a
 /// call.
 [[nodiscard]] GPUhdi() GPUAlwaysInline() bool pairCompatible(const PairCut& cut, const VertexSeed& vertex, const PairPoint& source, Scalar sourceScatter, const PairPoint& target, const PairChord& pair, Scalar betweenScatter = 0.F)
@@ -902,7 +790,8 @@ GPUhdi() void addLongitudinalPairTerms(PairTerms& terms, const PairCut& cut, con
     return false;
   }
   countWork(WorkCounter::kPairTransverse);
-  const bool compatible = longitudinalPasses(cut, vertex, source, sourceScatter, target, pair, betweenScatter);
+  addLongitudinalPairTerms(terms, cut, vertex, source, sourceScatter, target, pair, betweenScatter);
+  const bool compatible = longitudinalCompatible(cut, terms);
   if (compatible) {
     countWork(WorkCounter::kPairLongitudinal);
   }
