@@ -38,6 +38,7 @@
 #include "GenericTracking/Tracking/CovarianceTransport.h"
 #include "GenericTracking/Tracking/Iteration.h"
 #include "GenericTracking/Tracking/Material.h"
+#include "GenericTracking/Tracking/MeasurementUpdate.h"
 #include "GenericTracking/Tracking/PairCut.h"
 #include "GenericTracking/Tracking/Propagator.h"
 #include "GenericTracking/Tracking/TrackingSurface.h"
@@ -68,18 +69,21 @@ struct BeamLineUpdate {
 ///   kappa A cos(psi) + (1 + kappa B) sin(psi) = 0,
 ///
 /// solved for the turn psi; at zero curvature it is 0.
-[[nodiscard]] GPUhdi() ExactScalar perigeeAzimuth(ExactScalar dx, ExactScalar dy, ExactScalar phi, ExactScalar curvature)
+/// In the type of its arguments: the tracking's float (`perigeePhi`), the decay
+/// fit's double.
+template <typename T>
+[[nodiscard]] GPUhdi() T perigeeAzimuth(T dx, T dy, T phi, T curvature)
 {
-  ExactScalar sinPhi = 0.;
-  ExactScalar cosPhi = 0.;
+  auto sinPhi = T{0};
+  auto cosPhi = T{0};
   sincosOf(phi, sinPhi, cosPhi);
-  const ExactScalar along = dx * cosPhi + dy * sinPhi;
-  const ExactScalar across = -dx * sinPhi + dy * cosPhi;
-  const ExactScalar numerator = -curvature * along;
-  const ExactScalar denominator = 1. + curvature * across;
-  const ExactScalar turn = atan2Of(numerator, denominator);
-  ExactScalar phi0 = phi + turn;
-  math_utils::detail::bringToPMPi<ExactScalar>(phi0);
+  const T along = dx * cosPhi + dy * sinPhi;
+  const T across = -dx * sinPhi + dy * cosPhi;
+  const T numerator = -curvature * along;
+  const T denominator = T{1} + curvature * across;
+  const T turn = atan2Of(numerator, denominator);
+  T phi0 = phi + turn;
+  math_utils::detail::bringToPMPi<T>(phi0);
   return phi0;
 }
 
@@ -89,16 +93,15 @@ struct BeamLineUpdate {
 template <typename Prop>
 [[nodiscard]] GPUdi() Scalar perigeePhi(const Prop& prop, const BoundTrackState& state, const TrackingSurface& surface, Scalar x = 0.F, Scalar y = 0.F)
 {
-  ExactScalar position[3]{};
-  surfaceToGlobal(surface, static_cast<ExactScalar>(state.loc0()), static_cast<ExactScalar>(state.loc1()), position);
-  position[0] -= static_cast<ExactScalar>(x);
-  position[1] -= static_cast<ExactScalar>(y);
-
-  ExactScalar sinTheta = 0.;
-  ExactScalar cosTheta = 0.;
-  sincosOf(static_cast<ExactScalar>(state.theta()), sinTheta, cosTheta);
-  const ExactScalar curvature = pointPropagator(prop, surface, state).curvature(static_cast<ExactScalar>(state.qOverP()), sinTheta);
-  return static_cast<Scalar>(perigeeAzimuth(position[0], position[1], static_cast<ExactScalar>(state.phi()), curvature));
+  // In float: the azimuth orients the perigee plane only, and the plane's d0
+  // moves at second order in its error.
+  Scalar position[3]{};
+  surfaceToGlobal(surface, state.loc0(), state.loc1(), position);
+  position[0] -= x;
+  position[1] -= y;
+  const Scalar sinTheta = sinOf(state.theta());
+  const Scalar curvature = (state.qOverP() / sinTheta) * pointPropagator(prop, surface, state).bzKiloGauss * constants::math::B2C;
+  return perigeeAzimuth(position[0], position[1], state.phi(), curvature);
 }
 
 /// The plane through the beam line at (\a x, \a y) normal to the transverse
@@ -159,7 +162,10 @@ GPUdi() BeamLinePrediction predictBeamLine(const Propagator& prop, const Iterati
   const auto plane = beamLinePlane(parameters.beamX, parameters.beamY, perigeePhi(prop, state, surface));
   SolenoidJacobian jacobian;
   BoundTrackState predicted;
-  const auto status = jacobianAnalytic(prop, state, surface, plane, PropagationDirection::kBackward, jacobian, &predicted);
+  // A float solve: the prediction tests a road (`clearsBeamLine`) and starts
+  // the follow inward (`FollowStage::inwardStart`); the refit fits the rows
+  // again without it.
+  const auto status = jacobianAnalytic<Scalar, Scalar>(prop, state, surface, plane, PropagationDirection::kBackward, jacobian, &predicted);
   if (status != PropagationStatus::kOk && status != PropagationStatus::kOutOfBounds) {
     return prediction;
   }
@@ -189,33 +195,27 @@ GPUdi() BeamLineUpdate updateWithBeamLine(const IterationParameters<Det>& parame
   }
   const Scalar scattering = scatteringScale * prediction.scattering;
 
-  // H is the Jacobian's loc0 row; u = C H^T, s = H C H^T + V. In double: the
-  // update subtracts u u^T / s from a covariance whose entries span orders of
-  // magnitude.
-  ExactScalar u[kNBoundParams]{};
-  for (std::int32_t i = 0; i < kNBoundParams; ++i) {
-    for (std::int32_t j = 0; j < kNBoundParams; ++j) {
-      u[i] += static_cast<ExactScalar>(state.covAt(i, j)) * static_cast<ExactScalar>(prediction.derivatives[j]);
-    }
-  }
-  ExactScalar variance = static_cast<ExactScalar>(parameters.beamVarTransverse) + static_cast<ExactScalar>(scattering);
-  for (std::int32_t j = 0; j < kNBoundParams; ++j) {
-    variance += static_cast<ExactScalar>(prediction.derivatives[j]) * u[j];
-  }
-  if (!(variance > 0.)) {
+  // H is the Jacobian's loc0 row, V the beam's and the scattering's variance.
+  // The update is Bierman's on the covariance's factors, as the measurement
+  // updates are (`updateWithMeasurement`): the small posterior variances come
+  // from multiplication and division, never from subtracting C H^T H C / s
+  // from entries that span orders of magnitude, which is what lets it run in
+  // float.
+  auto factors = factorCovariance(state.cov);
+  Scalar gain[kNBoundParams]{};
+  const Scalar variance = detail::updateUD(factors.upper, factors.diagonal, prediction.derivatives, parameters.beamVarTransverse + scattering, gain);
+  if (!(variance > 0.F)) {
     return result;
   }
-  const auto residual = -static_cast<ExactScalar>(prediction.d0);
+  const Scalar residual = -prediction.d0;
   for (std::int32_t i = 0; i < kNBoundParams; ++i) {
-    state.par[i] = static_cast<Scalar>(static_cast<ExactScalar>(state.par[i]) + (u[i] * residual / variance));
-    for (std::int32_t j = 0; j <= i; ++j) {
-      state.covAt(i, j) = static_cast<Scalar>(static_cast<ExactScalar>(state.covAt(i, j)) - (u[i] * u[j] / variance));
-    }
+    state.par[i] += gain[i] * residual;
   }
+  covarianceFromFactors(factors, state.cov);
   result.ok = true;
-  result.chi2 = static_cast<Scalar>(residual * residual / variance);
-  result.residual = static_cast<Scalar>(residual);
-  result.variance = static_cast<Scalar>(variance);
+  result.chi2 = residual * residual / variance;
+  result.residual = residual;
+  result.variance = variance;
   result.scattering = scattering;
   return result;
 }

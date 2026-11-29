@@ -80,7 +80,8 @@ struct Propagator {
   ///
   /// kappa = (q/pT) * Bz * B2C, with q/pT = (q/p) / sin(theta). B2C carries
   /// its own sign, which is how the charge convention arrives without being
-  /// restated here.
+  /// restated here. In ExactScalar: the double plane solve's curvature
+  /// (`propagate`); float callers form theirs in Scalar.
   [[nodiscard]] GPUhdi() GPUAlwaysInline() ExactScalar curvature(ExactScalar qOverP, ExactScalar sinTheta) const { return (qOverP / sinTheta) * static_cast<ExactScalar>(bzKiloGauss) * static_cast<ExactScalar>(constants::math::B2C); }
 };
 
@@ -132,13 +133,13 @@ const Propagator& pointPropagator(const Propagator&& prop, const TrackingSurface
 namespace detail
 {
 
-/// The reference direction already evaluated by the FP64 plane solve.
-/// Shared with the Jacobian to avoid evaluating it a second time.
+/// The reference direction the plane solve evaluated, in Scalar as the stored
+/// angles. Shared with the Jacobian to avoid evaluating it a second time.
 struct PropagationTrig {
-  ExactScalar sinPhi = 0.;
-  ExactScalar cosPhi = 0.;
-  ExactScalar sinTheta = 0.;
-  ExactScalar cosTheta = 0.;
+  Scalar sinPhi = 0.F;
+  Scalar cosPhi = 0.F;
+  Scalar sinTheta = 0.F;
+  Scalar cosTheta = 0.F;
   /// The direction rotated to the arrival, as the incidence test had it: the
   /// covariance transport reuses it on every backend alike.
   Scalar sinPhiArrival = 0.F;
@@ -478,17 +479,22 @@ GPUdi() PropagationResult propagate(const Propagator& prop, BoundParameters& sta
   PropagationResult res;
 
   const auto phi0 = static_cast<Solve>(state.phi());
-  const auto theta0 = static_cast<Solve>(state.theta());
 
-  // Evaluate the stored direction in Scalar, then retain FP64 throughout the
-  // plane solve. The independent helix-closure sweep bounds the direction
-  // rounding together with the solve/storage error.
-  auto sinPhi = Solve{0};
-  auto cosPhi = Solve{0};
-  auto sinTheta = Solve{0};
-  auto cosTheta = Solve{0};
-  directionSincosOf(static_cast<Scalar>(phi0), sinPhi, cosPhi);
-  directionSincosOf(static_cast<Scalar>(theta0), sinTheta, cosTheta);
+  // The stored direction's sines and cosines in Scalar, the angles' own
+  // precision (`preciseSincosOf`: the device approximation would be the
+  // solve's largest error), then widened for the solve. The independent
+  // helix-closure sweep bounds the direction rounding together with the
+  // solve/storage error.
+  auto sinPhiStored = 0.F;
+  auto cosPhiStored = 0.F;
+  auto sinThetaStored = 0.F;
+  auto cosThetaStored = 0.F;
+  preciseSincosOf(state.phi(), sinPhiStored, cosPhiStored);
+  preciseSincosOf(state.theta(), sinThetaStored, cosThetaStored);
+  const auto sinPhi = static_cast<Solve>(sinPhiStored);
+  const auto cosPhi = static_cast<Solve>(cosPhiStored);
+  const auto sinTheta = static_cast<Solve>(sinThetaStored);
+  const auto cosTheta = static_cast<Solve>(cosThetaStored);
 
   // A track exactly along the beam has no transverse motion and no bound
   // representation on any plane here.
@@ -759,7 +765,7 @@ GPUdi() PropagationResult propagate(const Propagator& prop, BoundParameters& sta
   res.pathLength = static_cast<Scalar>(path);
   res.status = to.bounds.isInside(state.par[kLoc0], state.par[kLoc1]) ? PropagationStatus::kOk : PropagationStatus::kOutOfBounds;
   if (referenceTrig != nullptr) {
-    *referenceTrig = {.sinPhi = sinPhi, .cosPhi = cosPhi, .sinTheta = sinTheta, .cosTheta = cosTheta, .sinPhiArrival = sinPhi1, .cosPhiArrival = cosPhi1};
+    *referenceTrig = {.sinPhi = sinPhiStored, .cosPhi = cosPhiStored, .sinTheta = sinThetaStored, .cosTheta = cosThetaStored, .sinPhiArrival = sinPhi1, .cosPhiArrival = cosPhi1};
   }
   return res;
 }

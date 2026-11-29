@@ -107,12 +107,12 @@ struct RowCandidate {
 };
 
 /// \a rows (\a count of them) refitted with a budget of the track's own
-/// \a kinks.
-template <DetectorLayout Det>
+/// \a kinks, in the plane solve \a Solve (`fitMeasurements`).
+template <typename Solve, DetectorLayout Det>
 [[nodiscard]] GPUhdi() TrackFitResult refit(const IterationParameters<Det>& parameters, const TimeFrame<Det>& frame, const TrackingGeometry<Det>& geometry, const Propagator& propagator, const ClusterList<maxChainLayers<Det>>& rows, std::uint8_t count, std::uint8_t kinks)
 {
   const KinkBudget budget{.max = static_cast<std::int32_t>(kinks), .gate = parameters.kinkChi2Min};
-  return fitMeasurements(propagator, geometry, detail::LinkSteps{}, RowChain<Det>{.frame = &frame, .rows = rows.index}, static_cast<std::int32_t>(count), budget);
+  return fitMeasurements<Solve>(propagator, geometry, detail::LinkSteps{}, RowChain<Det>{.frame = &frame, .rows = rows.index}, static_cast<std::int32_t>(count), budget);
 }
 
 /// Whether a link of the layout leads from \a from onto \a to.
@@ -270,7 +270,9 @@ struct Find {
           std::int16_t kinkAt = -1;
           std::int32_t kinks = 0;
           const auto span = detail::spanMaterial(geometry, detail::LinkSteps{}, part, static_cast<std::int32_t>(side));
-          if (detail::runPass(propagator, geometry, span, part, static_cast<std::int32_t>(side), direction, start, state, chi2, failed, KinkBudget{}, kinks, kinkAt, NoFitObserver{}) != PropagationStatus::kOk) {
+          // A float solve: the state only steers the search on the layer, and
+          // `refit` fits the rows again.
+          if (detail::runPass<Scalar>(propagator, geometry, span, part, static_cast<std::int32_t>(side), direction, start, state, chi2, failed, KinkBudget{}, kinks, kinkAt, NoFitObserver{}) != PropagationStatus::kOk) {
             continue;
           }
           const auto prediction = predictLayerCrossing(propagator, parameters, geometry.planeOf(state), state, layer, direction);
@@ -394,8 +396,10 @@ struct Score {
     const auto track = candidates[elements[k]];
     const auto n = tracks.count[track];
     const auto& own = tracks.clusters[track];
+    // A float solve, with and without the row alike: the scores only pick the
+    // row; `Apply` fits the track again.
     if (rows[k] == kNone) {
-      const auto plain = refit(*iteration, *timeFrame, *trackingGeometry, propagator, own, n, tracks.kinks[track]);
+      const auto plain = refit<Scalar>(*iteration, *timeFrame, *trackingGeometry, propagator, own, n, tracks.kinks[track]);
       chi2[k] = plain.status == PropagationStatus::kOk ? plain.chi2 : kRefused;
       return;
     }
@@ -403,7 +407,7 @@ struct Score {
     for (std::uint32_t m = 0, j = 0; m <= n; ++m) {
       with.index[m] = m == at[k] ? rows[k] : own.index[j++];
     }
-    const auto fit = refit(*iteration, *timeFrame, *trackingGeometry, propagator, with, static_cast<std::uint8_t>(n + 1U), tracks.kinks[track]);
+    const auto fit = refit<Scalar>(*iteration, *timeFrame, *trackingGeometry, propagator, with, static_cast<std::uint8_t>(n + 1U), tracks.kinks[track]);
     chi2[k] = follow::passesRoadChi2(*iteration, fit) ? fit.chi2 : kRefused;
   }
 };
@@ -466,7 +470,8 @@ struct Apply {
     for (std::uint32_t k = 0, j = 0; k <= n; ++k) {
       rows.index[k] = k == choice.at ? choice.row : tracks.clusters[track].index[j++];
     }
-    const auto fit = refit(*iteration, *timeFrame, *trackingGeometry, propagator, rows, static_cast<std::uint8_t>(n + 1U), tracks.kinks[track]);
+    // The double solve: the fit is written as the track.
+    const auto fit = refit<ExactScalar>(*iteration, *timeFrame, *trackingGeometry, propagator, rows, static_cast<std::uint8_t>(n + 1U), tracks.kinks[track]);
     writeFit(tracks, track, fit, rows, static_cast<std::uint8_t>(n + 1U), trackTimeBox(timeFrame->measurements(), rows, static_cast<std::uint8_t>(n + 1U)));
     used[choice.row] = kExclusive;
   }

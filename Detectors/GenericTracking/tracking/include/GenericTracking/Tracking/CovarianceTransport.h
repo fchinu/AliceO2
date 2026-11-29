@@ -240,8 +240,8 @@ GPUdi() PropagationStatus jacobianAnalytic(const Propagator& prop, const BoundPa
   const auto phi = static_cast<T>(reference.phi());
   const auto qOverP = static_cast<T>(reference.qOverP());
 
-  // The solve's own FP64 direction, narrowed: the Jacobian is evaluated where
-  // the propagation went.
+  // The direction the solve took, as it evaluated it: the Jacobian is
+  // evaluated where the propagation went.
   const T sinPhi = static_cast<T>(direction.sinPhi);
   const T cosPhi = static_cast<T>(direction.cosPhi);
   const T sinTheta = static_cast<T>(direction.sinTheta);

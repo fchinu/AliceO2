@@ -727,6 +727,7 @@ GPUdi() PropagationStatus runPass(const Prop& prop, const TrackingGeometry<Det>&
       Scalar logLikelihood = 0.F;
       const Scalar stepReference = referenceFor(component.reference, n, direction, [&] { return leftOut; });
       Scalar carried = stepReference;
+      // The double solve: the components' states are the electron fit's output.
       const auto stepped = o2::gtrk::detail::filterStepBody<false, true>(stepProp, geometry, material, measurements[index], direction, component.state, component.factors, component.chi2, carried, 1.F, &logLikelihood);
       advanceReference(component.reference, n, direction, stepReference, carried);
       component.logWeight += logLikelihood;
