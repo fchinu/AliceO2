@@ -150,7 +150,8 @@ GPUdi() Scalar segmentRadiation(const Propagator& prop, const Material& material
   }
   BoundTrackState probe = state;
   SolenoidJacobian unused;
-  const auto status = jacobianAnalytic(prop, state, surface, plane, PropagationDirection::kBackward, unused, &probe);
+  // A float solve: the crossing only ends the segment the material is read along.
+  const auto status = jacobianAnalytic<Scalar, Scalar>(prop, state, surface, plane, PropagationDirection::kBackward, unused, &probe);
   if (status != PropagationStatus::kOk && status != PropagationStatus::kOutOfBounds) {
     return -1.F;
   }
@@ -226,6 +227,7 @@ GPUdi() HypothesisFit<K> refitRowsWithHypothesis(const Propagator& base, const T
     }
     return fit;
   }
+  // The double solve, as every carry here: the result is the consumer's track.
   const auto kalman = fitMeasurements(prop, geometry, material, measurements, n);
   take(kalman, prop.momentum(kalman.state.qOverP()));
   return fit;

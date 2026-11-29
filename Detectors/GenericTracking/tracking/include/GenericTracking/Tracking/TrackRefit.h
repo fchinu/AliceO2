@@ -142,7 +142,8 @@ class TrackRefitElement
     const auto& rows = mClusters[record];
     const std::uint8_t count = mCount[record];
     // The road fit ran the outward pass already and kept its end state. The
-    // inward pass, on the link material as every fit: its state is the output.
+    // inward pass, on the link material as every fit: its state is the output,
+    // hence the double solve.
     const auto fit = fitInward(mPropagator, *mGeometry, detail::LinkSteps{}, RowChain<Det>{.frame = mFrame, .rows = rows.index}, static_cast<std::int32_t>(count), mOutward[record], mKinks);
     writeFit(mTracks, track, fit, rows, count, trackTimeBox(mFrame->measurements(), rows, count));
     mTracks.outwardChi2[track] = mOutwardChi2[record];

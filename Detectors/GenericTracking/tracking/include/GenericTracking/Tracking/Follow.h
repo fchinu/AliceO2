@@ -112,8 +112,8 @@ GPUhdi() GPUAlwaysInline() bool nearerPath(T candidate, T chosen)
 
 /// What every layer crossing of one state needs, taken once for the
 /// state, in float: the crossing only names the layer's sensors to search
-/// and orders the targets, the window and every state taken are the
-/// double plane solve's. Per state: its global position, its direction's sines and cosines, its
+/// and orders the targets; the window and the candidates' states come from
+/// the plane solve (`predictedWindow`, `visitInline`). Per state: its global position, its direction's sines and cosines, its
 /// curvature and, on a helix, the circle it turns on. \a status is not kOk
 /// where the state runs along the beam axis.
 struct LayerCrossingStart {
@@ -477,7 +477,8 @@ GPUhdi() bool predictedWindow(const Prop& prop, const IterationParameters<Det>& 
   BoundParameters predicted;
   CovarianceFactors predictedFactors;
   // Navigation: the window's plane, centre and widths need no more than a
-  // float solve (the states taken into the track are transported in double).
+  // float solve, as the candidates' updates (`visitInline`): the follow's
+  // states steer its own steps, and the refit fits the rows again.
   if (!transportCandidate<Scalar>(prop, geometry, material, from, plane, direction, state, factors, predicted, predictedFactors, traversed)) {
     return false;
   }
@@ -1757,7 +1758,9 @@ class FollowStage
       }
       BoundParameters carried;
       CovarianceFactors carriedFactors;
-      if (!follow::transportCandidate(mPropagator, *mGeometry, detail::GivenMaterial{traversed}, from, plane, direction, state, factors, carried, carriedFactors)) {
+      // A float solve, as the crossing's: the covariance only tells whether the
+      // crossing is certain.
+      if (!follow::transportCandidate<Scalar>(mPropagator, *mGeometry, detail::GivenMaterial{traversed}, from, plane, direction, state, factors, carried, carriedFactors)) {
         certain = true;
         return true;
       }
@@ -1954,6 +1957,7 @@ struct Refit {
   /// followed again with `followEarlier`.
   [[nodiscard]] GPUhdi() GPUAlwaysInline() bool accept(std::uint32_t track, const ClusterList<kMaxClusters>& list, std::uint8_t n, std::uint8_t outward, std::uint8_t inward) const
   {
+    // The double solve: the fit is written as the track.
     const auto fit = fitMeasurements(propagator, *geometry, detail::LinkSteps{}, RowChain<Det>{.frame = frame, .rows = list.index}, static_cast<std::int32_t>(n), kinkBudget(*parameters));
     if (!passesRoadChi2(*parameters, fit)) {
       return false;
@@ -2074,6 +2078,7 @@ struct TrimAmbiguous {
       }
       const auto shorter = static_cast<std::uint8_t>(count - 1U);
       countWork(WorkCounter::kFollowTrimFits);
+      // The double solve: the fit is written as the track (`writeFit`).
       const auto fit = fitMeasurements(propagator, *geometry, detail::LinkSteps{}, RowChain<Det>{.frame = frame, .rows = shorterRows.index}, static_cast<std::int32_t>(shorter), kinkBudget(*parameters));
       if (!passesRoadChi2(*parameters, fit) || !keptAfterFollow(*parameters, shorter, fit.state)) {
         return;

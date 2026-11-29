@@ -339,8 +339,11 @@ GPUdi() void inwardPass(const Prop& prop, const TrackingGeometry<Det>& geometry,
 ///
 /// \a measurements is anything indexed by `[i]` giving a `Measurement`, as
 /// for `makeChainSeed`. Each pass may take \a kinkBudget's kinks. \a observe
-/// sees every update's chi2 increments (`NoFitObserver`).
-template <typename Prop, DetectorLayout Det, typename Material, typename Chain, typename Observer = NoFitObserver>
+/// sees every update's chi2 increments (`NoFitObserver`). \a Solve is the
+/// plane solve's type (`propagate`): by default double, as a fit whose states
+/// are stored needs (the solve's budget); Scalar where the states only steer
+/// a search whose rows are fitted again.
+template <typename Solve = ExactScalar, typename Prop, DetectorLayout Det, typename Material, typename Chain, typename Observer = NoFitObserver>
 GPUdi() TrackFitResult fitMeasurements(const Prop& prop, const TrackingGeometry<Det>& geometry, const Material& material, const Chain& measurements, std::int32_t n, const KinkBudget& kinkBudget = {}, const Observer& observe = {})
 {
   TrackFitResult fit{.ndf = static_cast<std::int16_t>((2 * n) - fittedParameters(stepPropagator(prop, geometry, measurements, 0, n - 1)))};
@@ -348,14 +351,14 @@ GPUdi() TrackFitResult fitMeasurements(const Prop& prop, const TrackingGeometry<
   const auto span = detail::spanMaterial(geometry, material, measurements, n);
   std::int32_t outwardKinks = 0;
   std::int16_t outwardKinkMeasurement = -1;
-  auto status = detail::runPass(prop, geometry, span, measurements, n, PropagationDirection::kForward, seed, fit.outwardState, fit.outwardChi2, fit.failedMeasurement, kinkBudget, outwardKinks, outwardKinkMeasurement, observe);
+  auto status = detail::runPass<Solve>(prop, geometry, span, measurements, n, PropagationDirection::kForward, seed, fit.outwardState, fit.outwardChi2, fit.failedMeasurement, kinkBudget, outwardKinks, outwardKinkMeasurement, observe);
   fit.outwardKinks = static_cast<std::uint8_t>(outwardKinks);
   if (status != PropagationStatus::kOk) {
     fit.status = status;
     fit.failedPass = FitPass::kOutward;
     return fit;
   }
-  detail::inwardPass(prop, geometry, span, measurements, n, kinkBudget, observe, fit);
+  detail::inwardPass<Solve>(prop, geometry, span, measurements, n, kinkBudget, observe, fit);
   return fit;
 }
 

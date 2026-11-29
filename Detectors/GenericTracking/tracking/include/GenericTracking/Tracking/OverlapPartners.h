@@ -339,7 +339,9 @@ struct ProposePartners {
       return;
     }
     overlap::RowStates<kChainLayers> states;
-    const auto fit = fitMeasurements(propagator, *geometry, detail::LinkSteps{}, RowChain<Det>{.frame = frame, .rows = rows.index}, static_cast<std::int32_t>(count), kinkBudget(*parameters), overlap::RowStateObserver<kChainLayers>{.states = &states});
+    // A float solve here and below: the states only steer the search for
+    // partners, and `FitWithPartners` fits the rows again.
+    const auto fit = fitMeasurements<Scalar>(propagator, *geometry, detail::LinkSteps{}, RowChain<Det>{.frame = frame, .rows = rows.index}, static_cast<std::int32_t>(count), kinkBudget(*parameters), overlap::RowStateObserver<kChainLayers>{.states = &states});
     if (fit.failedPass == FitPass::kOutward) {
       return;
     }
@@ -367,8 +369,8 @@ struct ProposePartners {
       const Scalar direction[3] = {sinTheta * cosOf(state.phi()), sinTheta * sinOf(state.phi()), cosOf(state.theta())};
       const auto& from = geometry->planeOf(state);
       const auto& stepPropagator = pointPropagator(propagator, from, state);
-      const ExactScalar curvature = stepPropagator.curvature(static_cast<ExactScalar>(state.qOverP()), 1.);
-      const auto reach = overlap::partnerReach<Det>(*parameters, *geometry, layer, state, spread, static_cast<Scalar>(curvature));
+      const Scalar curvature = state.qOverP() * stepPropagator.bzKiloGauss * constants::math::B2C;
+      const auto reach = overlap::partnerReach<Det>(*parameters, *geometry, layer, state, spread, curvature);
       cells.forEachSensorOnce(layer, reach.phi, reach.phiReach, reach.second, reach.secondReach, [&](std::uint32_t id) {
         // The cells list sensors near the range; its own footprint tells,
         // before its surface is read.
@@ -388,17 +390,17 @@ struct ProposePartners {
         if (!lineCrossing(plane, reach.point, direction, step, line)) {
           return;
         }
-        const Scalar departure = 0.5F * static_cast<Scalar>(Math::Abs(curvature)) * step * step;
+        const Scalar departure = 0.5F * Math::Abs(curvature) * step * step;
         if (!surface.bounds.isInside(line[0], line[1], spread + departure)) {
           return;
         }
         // Where the track crosses it, ahead or behind its row.
         BoundParameters at = state;
-        auto crossed = propagate(stepPropagator, at, from, plane, PropagationDirection::kForward);
-        const auto usable = [&](const PropagationResult& result) { return (result.status == PropagationStatus::kOk || result.status == PropagationStatus::kOutOfBounds) && !follow::beyondHalfTurn(curvature * static_cast<ExactScalar>(result.pathLength)); };
+        auto crossed = propagate<Scalar>(stepPropagator, at, from, plane, PropagationDirection::kForward);
+        const auto usable = [&](const PropagationResult& result) { return (result.status == PropagationStatus::kOk || result.status == PropagationStatus::kOutOfBounds) && !follow::beyondHalfTurn(curvature * result.pathLength); };
         if (!usable(crossed)) {
           at = state;
-          crossed = propagate(stepPropagator, at, from, plane, PropagationDirection::kBackward);
+          crossed = propagate<Scalar>(stepPropagator, at, from, plane, PropagationDirection::kBackward);
           if (!usable(crossed)) {
             return;
           }
@@ -437,7 +439,7 @@ struct ProposePartners {
           // The transport inlined: the follow's shared copy stays its own.
           // A step between two sensors of one layer, which the link material
           // holds no step for: none of its own (`LayerMaterial`).
-          if (!follow::updateCandidate<false, true>(propagator, *geometry, detail::LayerMaterial{}, measurementAt(*frame, row), towards, state, factors, predicted, predictedFactors, chi2) || !(chi2 <= parameters->clusterChi2Max)) {
+          if (!follow::updateCandidate<false, true, Scalar>(propagator, *geometry, detail::LayerMaterial{}, measurementAt(*frame, row), towards, state, factors, predicted, predictedFactors, chi2) || !(chi2 <= parameters->clusterChi2Max)) {
             return;
           }
           if (!found || chi2 < best.chi2 || (!(best.chi2 < chi2) && row < best.row)) {
@@ -555,6 +557,7 @@ struct FitWithPartners {
       box += other;
     }
     const KinkBudget budget{.max = static_cast<std::int32_t>(tracks.kinks[track]), .gate = parameters[tracks.iteration[track]].kinkChi2Min};
+    // The double solve: the fit is written as the track.
     const auto fit = fitMeasurements(propagator, *geometry, detail::LayerMaterial{}, RowChain<Det>{.frame = frame, .rows = merged + base}, static_cast<std::int32_t>(n), budget);
     if (fit.status != PropagationStatus::kOk) {
       return;

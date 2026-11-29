@@ -42,9 +42,15 @@
 #include <cmath>
 #endif
 
-// The documented libdevice float implementation, called directly so CUDA's
-// --use-fast-math does not substitute the lower-accuracy intrinsic.
+// The float sine and cosine on the devices are the libraries' full-precision
+// ones, called directly: under CUDA's -use_fast_math and HIP's -ffast-math
+// `sinf` and `cosf` become the hardware approximations. CUDA's has an absolute
+// error of about 2e-7 whatever the argument, so sin(x)/x -- the helix's chord,
+// `sinc` -- of a small turn loses every digit. HIP's `sincosf` stays the
+// precise one under -ffast-math.
 #if defined(__CUDACC__) && !defined(__HIPCC__)
+extern "C" __device__ float __nv_sinf(float);
+extern "C" __device__ float __nv_cosf(float);
 extern "C" __device__ void __nv_sincosf(float, float*, float*);
 #endif
 
@@ -64,6 +70,10 @@ GPUhdi() GPUAlwaysInline() float sinOf(float x)
 {
 #ifdef GPUCA_DETERMINISTIC_MODE
   return static_cast<float>(portable::sin(static_cast<double>(x)));
+#elif defined(__CUDA_ARCH__)
+  return __nv_sinf(x);
+#elif defined(__HIP_DEVICE_COMPILE__)
+  return __ocml_sin_f32(x);
 #else
   return o2::gpu::CAMath::Sin(x);
 #endif
@@ -73,6 +83,10 @@ GPUhdi() GPUAlwaysInline() float cosOf(float x)
 {
 #ifdef GPUCA_DETERMINISTIC_MODE
   return static_cast<float>(portable::cos(static_cast<double>(x)));
+#elif defined(__CUDA_ARCH__)
+  return __nv_cosf(x);
+#elif defined(__HIP_DEVICE_COMPILE__)
+  return __ocml_cos_f32(x);
 #else
   return o2::gpu::CAMath::Cos(x);
 #endif
@@ -165,6 +179,8 @@ GPUhdi() GPUAlwaysInline() void sincosOf(float x, float& s, float& c)
 #ifdef GPUCA_DETERMINISTIC_MODE
   s = sinOf(x);
   c = cosOf(x);
+#elif defined(__CUDA_ARCH__)
+  __nv_sincosf(x, &s, &c);
 #else
   o2::gpu::CAMath::SinCos(x, s, c);
 #endif
@@ -178,31 +194,6 @@ GPUhdi() GPUAlwaysInline() void sincosOf(double x, double& s, double& c)
 #else
   o2::gpu::CAMath::SinCosd(x, s, c);
 #endif
-}
-
-/// sin and cos of a direction for the double plane solve. Under CUDA's
-/// -use_fast_math (outside the deterministic mode) `sincosf` becomes the
-/// intrinsic, too coarse here; libdevice's precise one is called instead.
-GPUhdi() GPUAlwaysInline() void directionSincosOf(float angle, float& sine, float& cosine)
-{
-#if defined(__CUDA_ARCH__) && !defined(GPUCA_DETERMINISTIC_MODE)
-  __nv_sincosf(angle, &sine, &cosine);
-#else
-  sincosOf(angle, sine, cosine);
-#endif
-}
-
-GPUhdi() GPUAlwaysInline() void directionSincosOf(float angle, double& sine, double& cosine)
-{
-  float s = 0.F;
-  float c = 0.F;
-#if defined(__CUDA_ARCH__) && !defined(GPUCA_DETERMINISTIC_MODE)
-  __nv_sincosf(angle, &s, &c);
-#else
-  sincosOf(angle, s, c);
-#endif
-  sine = s;
-  cosine = c;
 }
 
 /// An angle brought to [-pi, pi] by whole turns, any number of them, with pi

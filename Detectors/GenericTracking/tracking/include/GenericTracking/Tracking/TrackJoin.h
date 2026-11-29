@@ -121,8 +121,9 @@ GPUhdi() std::uint64_t reached(const IterationParameters<Det>& parameters, Layer
 
 /// The joined rows of \a inner then \a outer of \a tracks into \a rows
 /// (\a count of them), refitted with a kink budget of the two tracks' kinks
-/// and one more (\a parameters' kink gate).
-template <DetectorLayout Det, typename Tracks>
+/// and one more (\a parameters' kink gate), in the plane solve \a Solve
+/// (`fitMeasurements`).
+template <typename Solve, DetectorLayout Det, typename Tracks>
 GPUhdi() TrackFitResult joinedFit(const IterationParameters<Det>& parameters, const TimeFrame<Det>& frame, const TrackingGeometry<Det>& geometry, const Propagator& propagator, const Tracks& tracks, std::uint32_t inner, std::uint32_t outer, ClusterList<maxChainLayers<Det>>& rows, std::uint8_t& count)
 {
   count = 0U;
@@ -133,7 +134,7 @@ GPUhdi() TrackFitResult joinedFit(const IterationParameters<Det>& parameters, co
     rows.index[count++] = tracks.clusters[outer].index[i];
   }
   const KinkBudget budget{.max = static_cast<std::int32_t>(tracks.kinks[inner]) + static_cast<std::int32_t>(tracks.kinks[outer]) + 1, .gate = parameters.kinkChi2Min};
-  return fitMeasurements(propagator, geometry, detail::LinkSteps{}, RowChain<Det>{.frame = &frame, .rows = rows.index}, static_cast<std::int32_t>(count), budget);
+  return fitMeasurements<Solve>(propagator, geometry, detail::LinkSteps{}, RowChain<Det>{.frame = &frame, .rows = rows.index}, static_cast<std::int32_t>(count), budget);
 }
 
 /// Whether the pair \a inner, \a outer of \a tracks passes the tests
@@ -169,7 +170,9 @@ GPUhdi() Scalar pairScore(const IterationParameters<Det>* parameters, const Time
   const auto& own = parameters[tracks.iteration[inner]];
   ClusterList<maxChainLayers<Det>> rows;
   std::uint8_t count = 0U;
-  const auto fit = joinedFit(own, frame, geometry, propagator, tracks, inner, outer, rows, count);
+  // A float solve: the score only picks the pairs; `Apply` fits the joined
+  // rows again.
+  const auto fit = joinedFit<Scalar>(own, frame, geometry, propagator, tracks, inner, outer, rows, count);
   if (!follow::passesRoadChi2(own, fit)) {
     return kRefused;
   }
@@ -341,7 +344,8 @@ struct Apply {
     const auto outer = choice.pieceInner ? choice.partner : piece;
     ClusterList<maxChainLayers<Det>> rows;
     std::uint8_t count = 0U;
-    const auto fit = joinedFit(parameters[tracks.iteration[inner]], *frame, *geometry, propagator, tracks, inner, outer, rows, count);
+    // The double solve: the fit is written as the track.
+    const auto fit = joinedFit<ExactScalar>(parameters[tracks.iteration[inner]], *frame, *geometry, propagator, tracks, inner, outer, rows, count);
     writeFit(tracks, choice.partner, fit, rows, count, trackTimeBox(frame->measurements(), rows, count));
   }
 };
