@@ -190,10 +190,10 @@ struct GatherTracklets {
     return status;
   }
 
-  // After the sorts only the sorted slots are live: five of the other
+  // After the sorts only the sorted slots are live: four of the other
   // buffers, each at least 4 bytes a row, take a column each.
-  constexpr std::size_t kColumns = 5U;
-  const std::array<void*, kColumns> buffers{column.data(), targetKeys[0].data(), targetKeys[1].data(), linkLambdaKeys[0].data(), linkLambdaKeys[1].data()};
+  constexpr std::size_t kColumns = 4U;
+  const std::array<void*, kColumns> buffers{column.data(), targetKeys[0].data(), targetKeys[1].data(), linkLambdaKeys[0].data()};
   DeviceColumns<TrackletT>::Pointers gathered{};
   gathered.apply([&](auto&... to) {
     static_assert(sizeof...(to) == kColumns);
