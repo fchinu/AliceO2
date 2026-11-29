@@ -2582,7 +2582,7 @@ std::int32_t track(const Options& options) // NOLINT(readability-function-size):
       digests.push_back(deviceDigest);
       // The tracks in cluster numbers, as the host's lines carry them: equal
       // across layouts, and to the host's in the deterministic build.
-      const auto deviceClusterDigest = tracksClusterDigest<Det>(deviceTracks, frame);
+      const auto deviceClusterDigest = tracksClusterDigest<Det>(*run.result.store, frame);
       if (!options.tracksOut.empty() && last) {
         writeTracks<Det>(options.tracksOut, *run.result.store, frame);
       }
