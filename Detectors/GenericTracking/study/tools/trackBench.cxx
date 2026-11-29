@@ -128,6 +128,9 @@ static std::int32_t run(std::int32_t argc, char** argv)
      "the MC crossing") //
     ("inner-loss", bpo::value(&options.innerLoss)->default_value(""),
      "with --complete-anatomy: a CSV of every good track lacking rows its particle has before its first, with its inward walk as replayed") //
+    ("dropped-follow", bpo::value(&options.droppedFollow)->default_value(""),
+     "with --complete-anatomy: a CSV of every row a track the cut after the follow dropped lacks of its record's particle, with the follow's "
+     "verdict on it as replayed") //
     ("truth-walk-iteration", bpo::value(&options.truthWalkIteration)->default_value(-1),
      "with --complete-anatomy and --hits: the iteration the truth walk runs on (-1: the first whose layers hold the class's mask)") //
     ("inward-history", bpo::value(&options.inwardHistory)->default_value(""),
@@ -170,6 +173,9 @@ static std::int32_t run(std::int32_t argc, char** argv)
     ("follow-stops", bpo::bool_switch(&options.followStops),
      "the last run's follow ends of the correct roads against the truth, by direction and why")                                                      //
     ("funnel", bpo::bool_switch(&options.funnel), "the last run's stage funnel of the findable against the truth (observers; they add to the time)") //
+    ("record-fates", bpo::value(&options.recordFates)->default_value(""),
+     "with --funnel: per findable particle and iteration with a record of its own, what the selection, the refit, the follow and the cut after "
+     "it did with it, as CSV here") //
     ("beam-width", bpo::value(&options.beamWidthCM)->default_value(0.),
      "the beam's transverse width the windows and the vertexer take [cm], instead of the dump's beam line's; 0 for the dump's") //
     ("vertex-study", bpo::bool_switch(&options.vertexStudy),

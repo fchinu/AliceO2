@@ -608,7 +608,8 @@ BOOST_AUTO_TEST_CASE(AtTheLayoutsEndAWidePredictionLosesItsLastRow)
 /// crosses layer 6's sensor without a row, and the unconfirmed drop removes row 5 -- unless its
 /// density g = exp(-chi2 / 2) / (2 pi sqrt|V|) is above the key: kept just
 /// below g, dropped just above it or with the key 0.
-/// Inward the key never keeps: row 0 taken, the walk drops row 1 as before.
+/// Inward there is no drop: row 0 taken, the walk crosses layer 0's sensor
+/// without a row and keeps row 1.
 BOOST_AUTO_TEST_CASE(ADenseLastRowStaysOutwardWhereTheUnconfirmedDropWouldRemoveIt)
 {
   using namespace toybarrel8;
@@ -635,7 +636,9 @@ BOOST_AUTO_TEST_CASE(ADenseLastRowStaysOutwardWhereTheUnconfirmedDropWouldRemove
   std::vector<std::uint8_t> innerTaken(fixture.frame->size(), kFree);
   innerTaken[fixture.row(0U)] = kExclusive;
   innerTaken[fixture.row(7U)] = kExclusive;
-  BOOST_TEST((followTrack(fixture, fittedTrack(fixture, 2U, 6U, pool), innerTaken, parameters).inwardCount == 0U));
+  const auto inward = followTrack(fixture, fittedTrack(fixture, 2U, 6U, pool), innerTaken, parameters);
+  BOOST_REQUIRE(inward.inwardCount == 1U);
+  BOOST_TEST(inward.inward[0] == fixture.row(1U));
 }
 
 /// The lookahead on a clean track: a noise row beside the true one on layer 5, the
@@ -899,6 +902,43 @@ BOOST_AUTO_TEST_CASE(AnAmbiguousLastRowIsTrimmedWhereTheTrackKeepsItsCuts)
       BOOST_TEST(keptLast == kExclusive);
     }
   }
+}
+
+/// The trim at the inner end: a second row within the gate on the innermost layer, 5 um off the
+/// particle's, makes the inward walk's last row one of two passing: the row is dropped and left
+/// free, the track refitted one row shorter; without the second row the track keeps it.
+BOOST_AUTO_TEST_CASE(AnAmbiguousFirstRowIsTrimmedLikeALastOne)
+{
+  using namespace toybarrel8;
+  const auto clean = sensorHelixHits(0.42, 0.025, 1.8);
+  auto ambiguous = clean;
+  Hit other = clean[0];
+  other.point = moved(other.point, 0.0005, 0.0005);
+  other.loc0 += 0.0005F;
+  other.loc1 += 0.0005F;
+  ambiguous.push_back(other);
+  const auto pool = std::make_shared<BoundedMemoryResource>();
+  const auto run = [&](const std::vector<Hit>& hits) {
+    const Fixture fixture{hits};
+    auto tracks = fittedTrack(fixture, 3U, kLayers - 1U, pool);
+    std::vector<std::uint8_t> used(fixture.frame->size(), kFree);
+    Follow<Det> follow;
+    follow.setMemoryPool(pool);
+    BOOST_REQUIRE(followAll(fixture, followParameters(), tracks, used, follow) == StageStatus::kComplete);
+    BOOST_REQUIRE(follow.proposals().size() == 1U);
+    const auto view = std::as_const(tracks).view();
+    return std::tuple{static_cast<std::uint32_t>(view.count[0]), static_cast<std::uint32_t>(follow.proposals()[0].inwardCount), static_cast<std::uint32_t>(view.addedInward[0]), used[fixture.row(0U)]};
+  };
+  const auto [count, inward, added, first] = run(ambiguous);
+  BOOST_TEST(count == kLayers - 1U);
+  BOOST_TEST(inward == 2U);
+  BOOST_TEST(added == 2U);
+  BOOST_TEST(first == kFree);
+  const auto [kept, keptInward, keptAdded, keptFirst] = run(clean);
+  BOOST_TEST(kept == kLayers);
+  BOOST_TEST(keptInward == 3U);
+  BOOST_TEST(keptAdded == 3U);
+  BOOST_TEST(keptFirst == kExclusive);
 }
 
 /// The passes add the rows in order -- inward ones first, then the road,

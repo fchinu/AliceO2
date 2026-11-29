@@ -966,7 +966,6 @@ struct Branch {
   std::uint32_t count = 0U;
   std::uint32_t holes = 0U;
   bool crossed = false;
-  bool crossedCertain = false; ///< the latest step crossed a sensor without a row, inside it by n sigma
   bool uncertain = false; ///< the latest step passed a crossing within n sigma of a sensor's edge
   Scalar stepX2X0 = 0.F;  ///< x/X0 of the step that reached the last row; before the walk's first, the road's step into its end row
 };
@@ -1001,8 +1000,9 @@ struct Target {
 ///  - **The lookahead.** Where more than one row passes, each is taken and the next step
 ///    made from there: the rows it confirms rank first, by their chi2 plus
 ///    the confirming row's; the others by their chi2; then the row.
-///  - **The unconfirmed drop.** A direction whose last step crossed a sensor without a row --
-///    inward inside it by n sigma -- drops its last row, which nothing confirms.
+///  - **The unconfirmed drop.** Outward, a walk whose last step crossed a sensor without a row
+///    drops its last row, which nothing confirms. Inward it ends on its last row: a particle
+///    produced after that sensor left nothing there.
 ///
 /// Inward starts from the inner state updated with the beam line where the
 /// iteration has the beam constraint (\a BeamLine, its own instantiation),
@@ -1191,7 +1191,6 @@ class FollowStage
         break;
       }
       branch.crossed = false;
-      branch.crossedCertain = false;
       branch.uncertain = false;
       const std::uint32_t holesBefore = branch.holes;
       Child child;
@@ -1228,7 +1227,6 @@ class FollowStage
         Branch retry = branch;
         retry.holes = holesBefore;
         retry.crossed = false;
-        retry.crossedCertain = false;
         Child kinked;
         std::uint32_t next = ClusterList<kMaxClusters>::kNoCluster;
         Scalar witness = 0.F;
@@ -1257,13 +1255,14 @@ class FollowStage
       end = branch.holes > mParameters->followHoles ? FollowEnd::kHoles : FollowEnd::kNoRow;
       break;
     }
-    // The unconfirmed drop: the last step crossed a sensor without a row --
-    // inward certainly (an uncertain crossing may be a petal's gap, which the
-    // particle passed); the last row, which nothing confirms, goes -- unless,
-    // outward, its density is high (`densityKept`).
+    // The unconfirmed drop, outward only: the last step crossed a sensor
+    // without a row, so the last row, which nothing confirms, goes -- unless
+    // its density is high (`densityKept`). Inward a crossing without a row is
+    // no evidence against the last row: a particle produced after that sensor
+    // has none there; the inward rows face the trim after the refit
+    // (`TrimAmbiguous`).
     [[maybe_unused]] bool dropped = false;
-    const bool unconfirmed = direction == PropagationDirection::kBackward ? branch.crossedCertain : branch.crossed;
-    if (unconfirmed && branch.count != 0U && !densityKept(branch, direction)) {
+    if (direction == PropagationDirection::kForward && branch.crossed && branch.count != 0U && !densityKept(branch)) {
       --branch.count;
       dropped = true;
       countWork(WorkCounter::kFollowUnconfirmed);
@@ -1315,14 +1314,14 @@ class FollowStage
   }
 
  private:
-  /// The density keep, asked where the unconfirmed drop would remove \a branch's last row:
-  /// whether, outward, it has its density g
+  /// The density keep, asked where the unconfirmed drop (outward) would remove \a branch's last row:
+  /// whether it has its density g
   /// above the iteration's `followKeepDensity` -- in logs, chi2 + log|V|
   /// below -2 log(2 pi key). A determinant that is not positive never keeps.
-  [[nodiscard]] GPUhdi() GPUAlwaysInline() bool densityKept(const Branch& branch, PropagationDirection direction) const
+  [[nodiscard]] GPUhdi() GPUAlwaysInline() bool densityKept(const Branch& branch) const
   {
     const Scalar key = mParameters->followKeepDensity;
-    const bool kept = direction == PropagationDirection::kForward && key > 0.F && branch.lastDeterminant > 0.F && branch.lastChi2 + logOf(branch.lastDeterminant) < -2.F * logOf(kTwoPi<Scalar> * key);
+    const bool kept = key > 0.F && branch.lastDeterminant > 0.F && branch.lastChi2 + logOf(branch.lastDeterminant) < -2.F * logOf(kTwoPi<Scalar> * key);
     countWork(WorkCounter::kFollowDensityKept, kept ? 1U : 0U);
     return kept;
   }
@@ -1497,7 +1496,6 @@ class FollowStage
       const bool crossed = crossesSensor(branch.state, branch.factors, target, reach, traversed, direction, certain);
       observe.hole(target.layer, crossed);
       branch.crossed = branch.crossed || crossed;
-      branch.crossedCertain = branch.crossedCertain || (crossed && certain);
       if (crossed && certain && ++branch.holes > mParameters->followHoles) {
         return false;
       }
@@ -1723,7 +1721,6 @@ class FollowStage
     branch.lastChi2 = child.chi2;
     branch.lastDeterminant = child.determinant;
     branch.crossed = false;
-    branch.crossedCertain = false;
     box += timeBoxAt(mFrame->measurements(), child.row);
   }
 
@@ -2003,11 +2000,12 @@ struct Refit {
   }
 };
 
-/// The trim of doubtful last rows, after the refit: a track whose last row
-/// is one its follow added outward is refitted without it. Where that fit
+/// The trim of doubtful end rows, after the refit, at both ends: a track
+/// whose last row is one its follow added outward, or whose first row is one
+/// it added inward, is refitted without it. Where that fit
 /// passes the road's chi2 cut and the track one row shorter keeps the cuts
 /// after the follow (`keptAfterFollow`), the row is dropped and the track
-/// written with that fit if, from the fit's outward state,
+/// written with that fit if, from the fit's state at that end,
 ///  - on an active layer two rows or more of that layer pass the nominal
 ///    gate (free rows, the row itself among them -- nothing is marked
 ///    before `Mark`): an ambiguous row; or
@@ -2019,9 +2017,10 @@ struct Refit {
 ///    frame's shares), below the density of the layer's rows in the track's
 ///    time box (`layerDensity`); or it does not pass the nominal gate at
 ///    all.
-/// Else the track stays as the refit left it. After a drop the new last row
-/// is tested the same way while it is one the follow added outward. The
-/// rows dropped are not marked: they are free for the iterations after.
+/// Else the track stays as the refit left it. After a drop the new end row
+/// is tested the same way while it is one the follow added there; the
+/// outward end first. The rows dropped are not marked: they are free for the
+/// iterations after.
 template <DetectorLayout Det, bool Shape = false>
 struct TrimAmbiguous {
   static constexpr std::uint32_t kMaxClusters = maxChainLayers<Det>;
@@ -2043,26 +2042,45 @@ struct TrimAmbiguous {
   GPUhdi() void operator()(std::uint32_t element) const
   {
     const std::uint32_t track = trackOffset + element;
-    auto& proposal = proposals[element];
-    std::uint32_t outward = proposal.outwardCount;
-    std::uint32_t count = tracks.count[track];
-    if (outward == 0U || tracks.status[track] != PropagationStatus::kOk) {
+    if (tracks.status[track] != PropagationStatus::kOk) {
       return;
     }
-    // The outward rows are the track's last (`Combine`), in the walk's order.
+    trim(element, PropagationDirection::kForward);
+    trim(element, PropagationDirection::kBackward);
+  }
+
+  /// The trim of \a element's last rows in \a direction: outward its last
+  /// rows the follow added, inward its first (innermost) ones.
+  GPUhdi() void trim(std::uint32_t element, PropagationDirection direction) const
+  {
+    const std::uint32_t track = trackOffset + element;
+    auto& proposal = proposals[element];
+    const bool outwardEnd = direction == PropagationDirection::kForward;
+    std::uint32_t added = outwardEnd ? proposal.outwardCount : proposal.inwardCount;
+    std::uint32_t count = tracks.count[track];
+    // The outward rows are the track's last, the inward ones its first, innermost first (`Combine`).
     ClusterList<kMaxClusters> rows = tracks.clusters[track];
-    while (outward != 0U) {
-      const std::uint32_t row = rows.index[count - 1U];
+    while (added != 0U && count > 1U) {
+      const std::uint32_t row = outwardEnd ? rows.index[count - 1U] : rows.index[0];
       const LayerID layer = geometry->surface(frame->measurements().surface[row]).layer;
-      rows.index[count - 1U] = ClusterList<kMaxClusters>::kNoCluster;
+      ClusterList<kMaxClusters> shorterRows = rows;
+      if (outwardEnd) {
+        shorterRows.index[count - 1U] = ClusterList<kMaxClusters>::kNoCluster;
+      } else {
+        for (std::uint32_t i = 0; i + 1U < count; ++i) {
+          shorterRows.index[i] = rows.index[i + 1U];
+        }
+        shorterRows.index[count - 1U] = ClusterList<kMaxClusters>::kNoCluster;
+      }
       const auto shorter = static_cast<std::uint8_t>(count - 1U);
       countWork(WorkCounter::kFollowTrimFits);
-      const auto fit = fitMeasurements(propagator, *geometry, detail::LinkSteps{}, RowChain<Det>{.frame = frame, .rows = rows.index}, static_cast<std::int32_t>(shorter), kinkBudget(*parameters));
+      const auto fit = fitMeasurements(propagator, *geometry, detail::LinkSteps{}, RowChain<Det>{.frame = frame, .rows = shorterRows.index}, static_cast<std::int32_t>(shorter), kinkBudget(*parameters));
       if (!passesRoadChi2(*parameters, fit) || !keptAfterFollow(*parameters, shorter, fit.state)) {
         return;
       }
-      const auto box = trackTimeBox(frame->measurements(), rows, shorter);
-      const auto evidence = search.rowEvidence(fit.outwardState, factorCovariance(fit.outwardState.cov), layer, box, PropagationDirection::kForward, row);
+      const auto box = trackTimeBox(frame->measurements(), shorterRows, shorter);
+      const auto& from = outwardEnd ? fit.outwardState : fit.state;
+      const auto evidence = search.rowEvidence(from, factorCovariance(from.cov), layer, box, direction, row);
       // An inactive layer's row is not ambiguous: its layer holds no hole.
       const bool ambiguous = !Detector<Det>::isInactiveLayer(layer) && evidence.passing >= 2U;
       bool unlikely = false;
@@ -2072,8 +2090,8 @@ struct TrimAmbiguous {
         Scalar size = 0.F;
         if (evidence.found && frame->shapes() != nullptr) {
           const Scalar sinTheta = o2::gpu::CAMath::Sin(evidence.theta);
-          const Scalar direction[3]{o2::gpu::CAMath::Cos(evidence.phi) * sinTheta, o2::gpu::CAMath::Sin(evidence.phi) * sinTheta, o2::gpu::CAMath::Cos(evidence.theta)};
-          size = logSizeRatioAlong<Det>(*frame->shapes(), *geometry, frame->measurements(), row, layer, direction);
+          const Scalar dir[3]{o2::gpu::CAMath::Cos(evidence.phi) * sinTheta, o2::gpu::CAMath::Sin(evidence.phi) * sinTheta, o2::gpu::CAMath::Cos(evidence.theta)};
+          size = logSizeRatioAlong<Det>(*frame->shapes(), *geometry, frame->measurements(), row, layer, dir);
         }
         unlikely = !evidence.found || (evidence.determinant > 0.F && rho > 0.F && evidence.chi2 + logOf(evidence.determinant) - 2.F * size > -2.F * logOf(kTwoPi<Scalar> * rho));
       }
@@ -2083,10 +2101,16 @@ struct TrimAmbiguous {
       if (unlikely) {
         countWork(evidence.found ? WorkCounter::kFollowTrimUnlikely : WorkCounter::kFollowTrimOutsideGate);
       }
-      writeFit(tracks, track, fit, rows, shorter, box);
-      tracks.addedOutward[track] = static_cast<std::uint8_t>(tracks.addedOutward[track] - 1U);
-      --outward;
-      proposal.outwardCount = static_cast<std::uint8_t>(outward);
+      writeFit(tracks, track, fit, shorterRows, shorter, box);
+      --added;
+      if (outwardEnd) {
+        tracks.addedOutward[track] = static_cast<std::uint8_t>(tracks.addedOutward[track] - 1U);
+        proposal.outwardCount = static_cast<std::uint8_t>(added);
+      } else {
+        tracks.addedInward[track] = static_cast<std::uint8_t>(tracks.addedInward[track] - 1U);
+        proposal.inwardCount = static_cast<std::uint8_t>(added);
+      }
+      rows = shorterRows;
       count = shorter;
       countWork(WorkCounter::kFollowTrimmed);
     }

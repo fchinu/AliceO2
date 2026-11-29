@@ -68,10 +68,12 @@
 #include <array>
 #include <bit>
 #include <bitset>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <optional>
@@ -273,6 +275,28 @@ enum class FakeKind : std::uint8_t { kNone,
 inline constexpr std::size_t kFakeKinds = static_cast<std::size_t>(FakeKind::kCount);
 inline constexpr std::array<const char*, kFakeKinds> kFakeKindNames{"no fake of its own", "one wrong, the innermost", "one wrong elsewhere", "more wrong"};
 
+/// What became of a particle's longest record of its own in an iteration,
+/// after the road fit, in the order a record goes on (a later one is
+/// further): not selected while no selected record holds a row of the
+/// particle; not selected while one does -- a fake, a fake most of whose rows
+/// are the particle's, another particle's good record -- or selected, then
+/// dropped after the follow (its refit failed, fewer rows than the iteration
+/// keeps, below the iteration's pT floor for its row count;
+/// `keptAfterFollow`) or kept, with a row not the particle's or with its own
+/// rows only.
+enum class AfterFit : std::uint8_t { kNotSelected,
+                                     kLostToFake,
+                                     kLostToOwnFake,
+                                     kLostToGood,
+                                     kRefitFailed,
+                                     kDroppedLength,
+                                     kDroppedPtFloor,
+                                     kKeptForeign,
+                                     kKept,
+                                     kCount };
+inline constexpr std::size_t kAfterFits = static_cast<std::size_t>(AfterFit::kCount);
+inline constexpr std::array<const char*, kAfterFits> kAfterFitNames{"not selected, no selected record on its rows", "lost to a fake", "lost to a fake mostly its own", "lost to another's good record", "refit failed", "dropped, too few rows after the follow", "dropped, below the pT floor for its rows", "kept with a row not its own", "kept, its own rows"};
+
 /// The first stage a particle's chains fall short of \a minimum at, from the
 /// longest chain of each stage; kSelection if all reach it, kFound if found.
 [[nodiscard]] inline FunnelStage firstLoss(const std::array<std::uint32_t, 5>& longest, std::uint32_t minimum, bool found)
@@ -359,6 +383,7 @@ class StageFunnel
       mParticles.push_back({
         .id = id,
         .pt = found->second.pt,
+        .vz = found->second.vz,
         .species = std::abs(found->second.pdg),
         .group = groupOf(found->second),
         .bin = productionBin(found->second, settings),
@@ -372,6 +397,7 @@ class StageFunnel
         .lostPairs = {},
         .fitRoadLayers = {},
         .raisedFits = {},
+        .afterFit = {},
       });
     }
     // Each row's findable particles, and each particle's rows.
@@ -476,6 +502,9 @@ class StageFunnel
           best = std::min(best, chi2);
         }
         auto& own = mOwnRecord[particle];
+        if (count > own) {
+          mOwnRecordRows[particle].assign(rows.begin(), rows.end());
+        }
         own = std::max(own, count);
       });
     }
@@ -561,6 +590,7 @@ class StageFunnel
     }
     fitLosses(tracker.iteration(iteration.iteration), iteration.iteration);
     raisedFitLosses(tracker.iteration(iteration.iteration), iteration.iteration);
+    afterFit(tracker.iteration(iteration.iteration), iteration);
     mIterations = std::max(mIterations, iteration.iteration + 1U);
     mUsed.assign(iteration.used.begin(), iteration.used.end());
     mPairs.clear();
@@ -571,6 +601,7 @@ class StageFunnel
     mKept.clear();
     mOwnRoad.clear();
     mOwnRecord.clear();
+    mOwnRecordRows.clear();
   }
 
   /// What only the bench's reports read, kept from here on (none by
@@ -840,6 +871,8 @@ class StageFunnel
       std::vector<std::array<std::uint64_t, kRoadLosses>> roadLosses;
       std::vector<std::array<std::uint64_t, kFitLosses>> fitLosses;
       std::array<std::uint64_t, kFakeKinds> fakes{}; ///< of the missed
+      /// Lost at the selection, by their records' furthest `AfterFit`.
+      std::array<std::uint64_t, kAfterFits> afterFit{};
       /// Lost at the road fit, by species: all of them, and by the chi2 in the
       /// last iteration that gave them a road.
       std::map<std::int32_t, std::array<std::uint64_t, 2>> fitBySpecies;
@@ -884,6 +917,13 @@ class StageFunnel
       ++row.byStage[static_cast<std::size_t>(stage)];
       if (stage != FunnelStage::kFound) {
         ++row.fakes[static_cast<std::size_t>(fake)];
+      }
+      if (stage == FunnelStage::kSelection) {
+        auto furthest = AfterFit::kNotSelected;
+        for (const auto& record : particle.afterFit) {
+          furthest = std::max(furthest, record.fate);
+        }
+        ++row.afterFit[static_cast<std::size_t>(furthest)];
       }
       if (stage == FunnelStage::kFit) {
         auto last = FitLoss::kNoRoad;
@@ -976,6 +1016,14 @@ class StageFunnel
         fakeLine += std::format(" {} {:.1f}", kFakeKindNames[kind], percent(row.fakes[kind], missed));
       }
       lines.push_back(fakeLine);
+      const auto atSelection = row.byStage[static_cast<std::size_t>(FunnelStage::kSelection)];
+      if (atSelection != 0U) {
+        std::string afterLine = std::format("    lost at the selection, of {}, by the furthest of their records:", atSelection);
+        for (std::size_t fate = 0; fate < kAfterFits; ++fate) {
+          afterLine += std::format(" {} {:.1f}", kAfterFitNames[fate], percent(row.afterFit[fate], atSelection));
+        }
+        lines.push_back(afterLine);
+      }
       if (!row.fitBySpecies.empty()) {
         std::string species = "    lost at the road fit by species, all (by chi2):";
         for (const auto& [pdg, counts] : row.fitBySpecies) {
@@ -985,6 +1033,37 @@ class StageFunnel
       }
     }
     return lines;
+  }
+
+  /// Every findable particle's records of its own (`afterFit`), one CSV line
+  /// per particle and iteration with one, appended to \a path, the header
+  /// first when the file is new or empty: its id, group, |PDG|, pT, whether
+  /// it is found among \a tracks, the iteration, the record's rows, the fate,
+  /// the winner's owner and shared rows, after the follow its track's rows
+  /// and its own among them, and the layers (`AfterFitRecord`, in hex).
+  void writeAfterFit(const std::string& path, const TrackRows& tracks) const
+  {
+    std::vector<bool> found(mParticles.size(), false);
+    for (const auto& track : tracks) {
+      if (const auto at = mIndex.find(goodParticle(mRows, track)); at != mIndex.end()) {
+        found[at->second] = true;
+      }
+    }
+    std::ifstream before(path);
+    const bool fresh = !before.good() || before.peek() == std::ifstream::traits_type::eof();
+    std::ofstream out(path, std::ios::app);
+    if (!out) {
+      throw std::runtime_error("cannot append to " + path);
+    }
+    if (fresh) {
+      out << "id,group,species,pt,found,iteration,record,fate,winner,shared,followCount,followOwn,recordLayers,followLayers,missingInner,missingOuter,missingBetween\n";
+    }
+    for (std::size_t index = 0; index < mParticles.size(); ++index) {
+      const auto& p = mParticles[index];
+      for (const auto& record : p.afterFit) {
+        out << std::format("{},{},{},{:.9g},{},{},{},{},{},{},{},{},{:x},{:x},{:x},{:x},{:x}\n", p.id, kWinnerNames[p.group], p.species, p.pt, found[index] ? 1 : 0, record.iteration, record.record, static_cast<std::int32_t>(record.fate), kWinnerNames[record.winner], record.shared, record.followCount, record.followOwn, record.recordLayers, record.followLayers, record.missingInner, record.missingOuter, record.missingBetween);
+      }
+    }
   }
 
   /// Why the particles found are found shorter than they could be:
@@ -1205,9 +1284,40 @@ class StageFunnel
     PairLoss loss = PairLoss::kElsewhere;
   };
 
+  /// The particles a winning record belongs to (`AfterFitRecord::winner`):
+  /// the groups, then a particle not findable, then none (a fake).
+  static constexpr std::uint8_t kWinnerNotFindable = kMaterial + 1U;
+  static constexpr std::uint8_t kWinnerNone = kMaterial + 2U;
+  static constexpr std::array<const char*, kMaterial + 3U> kWinnerNames{"primary", "v0", "inflight", "otherdecay", "material", "notfindable", "none"};
+
+  /// One iteration's `AfterFit` of a particle with a record of its own at
+  /// least `minLayers` long: the record's rows, the fate; not selected, the
+  /// selected record sharing most rows with it, its owner (kWinner*, or a
+  /// Group) and the rows they share; selected, its track's rows after the
+  /// follow and how many of them are the particle's. Layers a bit each: the
+  /// record's, the particle's own rows on the track after the follow, and
+  /// the particle's layers that track lacks, placed by the distance from the
+  /// beam axis at the particle's production z, hypot(r, z - vz), against the
+  /// track's own rows: nearer than all (inner), beyond all (outer), between.
+  struct AfterFitRecord {
+    std::uint32_t iteration = 0U;
+    std::uint8_t record = 0U;
+    AfterFit fate = AfterFit::kNotSelected;
+    std::uint8_t winner = kWinnerNone;
+    std::uint8_t shared = 0U;
+    std::uint8_t followCount = 0U;
+    std::uint8_t followOwn = 0U;
+    std::uint64_t recordLayers = 0U;
+    std::uint64_t followLayers = 0U;
+    std::uint64_t missingInner = 0U;
+    std::uint64_t missingOuter = 0U;
+    std::uint64_t missingBetween = 0U;
+  };
+
   struct Particle {
     std::uint64_t id = 0U;
     float pt = 0.F;           ///< [GeV]
+    float vz = 0.F;           ///< the production vertex's z [cm]
     std::int32_t species = 0; ///< |PDG code|
     Group group = kMaterial;
     std::size_t bin = 0U;
@@ -1225,7 +1335,129 @@ class StageFunnel
     std::vector<LostPair> lostPairs;          ///< every iteration's pairs of its own not kept there
     std::vector<std::uint64_t> fitRoadLayers; ///< per iteration, the layers of the road `fitLosses` fitted, a bit each
     std::vector<FitLoss> raisedFits;          ///< per iteration, the fit of a raised chain's own part (`raisedFitLosses`)
+    std::vector<AfterFitRecord> afterFit;     ///< the iterations with a record of its own (`afterFit`)
   };
+
+  /// What \a iteration's selection, refit, follow and cut after it
+  /// (\a parameters) did with each particle's longest record of its own at
+  /// least `minLayers` long (`AfterFit`): a selected record all of whose
+  /// rows carry the particle is its own; any selected record holding one of
+  /// its rows competes, the one sharing most rows with the record the winner.
+  void afterFit(const IterationParameters<Det>& parameters, const IterationObservation& iteration)
+  {
+    const auto minimum = static_cast<std::uint32_t>(mSettings.minLayers);
+    const auto records = iteration.selection->records();
+    const auto selected = iteration.selection->selected();
+    constexpr std::uint32_t kNone = ~0U;
+    mSelectedAt.assign(mRows.size(), kNone);
+    const auto rowsOf = [&](std::uint32_t at) { return std::span<const std::uint32_t>{records.clusters[selected[at]].index, static_cast<std::size_t>(records.count[selected[at]])}; };
+    for (std::uint32_t at = 0; at < selected.size(); ++at) {
+      for (const auto row : rowsOf(at)) {
+        if (mSelectedAt[row] == kNone) {
+          mSelectedAt[row] = at;
+        }
+      }
+    }
+    const bool followed = !iteration.followEndCount.empty();
+    for (const auto& [particle, own] : mOwnRecordRows) {
+      if (own.size() < minimum) {
+        continue;
+      }
+      auto& p = mParticles[particle];
+      const auto carries = [&](std::uint32_t row) { return mRows[row].carries(p.id); };
+      AfterFitRecord result{.iteration = iteration.iteration, .record = static_cast<std::uint8_t>(own.size())};
+      const auto layerBit = [&](std::uint32_t row) { return std::uint64_t{1} << mRows[row].layer; };
+      for (const auto row : own) {
+        result.recordLayers |= layerBit(row);
+      }
+      // The selected records on any of the particle's rows: its own first.
+      std::vector<std::uint32_t> competing;
+      for (const auto row : p.rows) {
+        if (mSelectedAt[row] != kNone) {
+          competing.push_back(mSelectedAt[row]);
+        }
+      }
+      std::ranges::sort(competing);
+      competing.erase(std::ranges::unique(competing).begin(), competing.end());
+      const auto mine = std::ranges::find_if(competing, [&](std::uint32_t at) { return std::ranges::all_of(rowsOf(at), carries); });
+      if (mine != competing.end()) {
+        const auto at = *mine;
+        if (!followed) {
+          result.fate = AfterFit::kKept;
+        } else {
+          const auto count = iteration.followEndCount[at];
+          const std::span<const std::uint32_t> rows{iteration.followEndClusters[at].index, count};
+          result.followCount = count;
+          result.followOwn = static_cast<std::uint8_t>(std::ranges::count_if(rows, carries));
+          placeMissing(p, rows, result);
+          if (iteration.followEndStatus[at] != PropagationStatus::kOk) {
+            result.fate = AfterFit::kRefitFailed;
+          } else if (!keptAfterFollow(parameters, count, iteration.followEndState[at])) {
+            result.fate = count < parameters.minClustersAfterFollow ? AfterFit::kDroppedLength : AfterFit::kDroppedPtFloor;
+          } else {
+            result.fate = result.followOwn < count ? AfterFit::kKeptForeign : AfterFit::kKept;
+          }
+        }
+      } else {
+        // The winner: the selected record sharing most rows with the own one.
+        std::uint32_t best = kNone;
+        std::uint32_t most = 0U;
+        for (const auto at : competing) {
+          const auto rows = rowsOf(at);
+          const auto shared = static_cast<std::uint32_t>(std::ranges::count_if(rows, [&](std::uint32_t row) { return std::ranges::find(own, row) != own.end(); }));
+          if (shared > most) {
+            most = shared;
+            best = at;
+          }
+        }
+        if (best == kNone) {
+          result.fate = AfterFit::kNotSelected;
+        } else {
+          const auto rows = rowsOf(best);
+          result.shared = static_cast<std::uint8_t>(most);
+          std::uint8_t winner = kWinnerNone;
+          forEachCommonParticle(mRows, rows, [&](std::uint64_t id) {
+            if (winner == kWinnerNone) {
+              const auto at = mIndex.find(id);
+              winner = at != mIndex.end() ? static_cast<std::uint8_t>(mParticles[at->second].group) : kWinnerNotFindable;
+            }
+          });
+          result.winner = winner;
+          if (winner != kWinnerNone) {
+            result.fate = AfterFit::kLostToGood;
+          } else {
+            result.fate = 2U * static_cast<std::size_t>(std::ranges::count_if(rows, carries)) > rows.size() ? AfterFit::kLostToOwnFake : AfterFit::kLostToFake;
+          }
+        }
+      }
+      p.afterFit.push_back(result);
+    }
+  }
+
+  /// \a result's layers of particle \a p after the follow: those of its
+  /// own rows among \a rows (the track), and of its rows on layers the track
+  /// lacks, placed against the track's own rows (`AfterFitRecord`).
+  void placeMissing(const Particle& p, std::span<const std::uint32_t> rows, AfterFitRecord& result) const
+  {
+    const auto distance = [&](std::uint32_t row) { return std::hypot(mRows[row].r, mRows[row].z - p.vz); };
+    float nearest = std::numeric_limits<float>::max();
+    float furthest = 0.F;
+    for (const auto row : rows) {
+      if (mRows[row].carries(p.id)) {
+        result.followLayers |= std::uint64_t{1} << mRows[row].layer;
+        nearest = std::min(nearest, distance(row));
+        furthest = std::max(furthest, distance(row));
+      }
+    }
+    for (const auto row : p.rows) {
+      const auto bit = std::uint64_t{1} << mRows[row].layer;
+      if ((result.followLayers & bit) != 0U) {
+        continue;
+      }
+      const auto at = distance(row);
+      (at < nearest ? result.missingInner : (at > furthest ? result.missingOuter : result.missingBetween)) |= bit;
+    }
+  }
 
   /// Why each particle's longest road of its own in \a iteration, if it
   /// reaches the minimum and gave no record as long, was no record.
@@ -1539,6 +1771,8 @@ class StageFunnel
   std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> mOwnRoad;     ///< each particle's longest road of its own, this iteration
   std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> mRaisedChain; ///< the own part of a chain raised from below it, this iteration
   std::unordered_map<std::uint32_t, std::uint32_t> mOwnRecord;                ///< and its longest record
+  std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> mOwnRecordRows; ///< that record's rows
+  std::vector<std::uint32_t> mSelectedAt;                                       ///< each row's first selected record (`afterFit`)
   std::unordered_map<std::uint64_t, float> mRecordChi2;                       ///< every record's chi2 by recordKey
   std::vector<double> mMinPtGeV;
   std::vector<Particle> mParticles;
