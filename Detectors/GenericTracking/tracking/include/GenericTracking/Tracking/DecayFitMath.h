@@ -21,6 +21,7 @@
 #include "GenericTracking/Base/Dual.h"
 #include "GenericTracking/Tracking/Definitions.h"
 #include "GenericTracking/Tracking/MathUtils.h"
+#include "GenericTracking/Tracking/Propagator.h"
 #include "GenericTracking/Tracking/TrackingSurface.h"
 
 #include <array>
@@ -167,10 +168,6 @@ inline constexpr double kModelTolerance = 1.;
 template <std::int32_t N, typename T = double>
 using FreeState = std::array<Dual<N, T>, 6>;
 
-/// \a from carried along its helix (\a fieldScale = Bz B2C, the curvature per
-/// q/pT) to \a plane -- along the beam, across it, or tilted --: the free
-/// state at the crossing, ahead or behind, and its loc0, loc1 there; false if
-/// the helix does not reach the plane (along the beam: within a quarter turn).
 /// The point of the helix from \a start along \a phi, of curvature \a rho
 /// and cot(theta) \a cotTheta, after the transverse path \a s.
 template <typename V>
@@ -182,6 +179,12 @@ template <typename V>
   return {start[0] + (chord * cosOf(phi + half)), start[1] + (chord * sinOf(phi + half)), start[2] + (s * cotTheta)};
 }
 
+/// \a from carried along its helix (\a fieldScale = Bz B2C, the curvature per
+/// q/pT) to \a plane, of any orientation: the free state at the crossing
+/// nearer in path, ahead or behind, and its loc0, loc1 there; false if the
+/// helix does not reach the plane. The crossing is the propagator's solve
+/// (`detail::solveOntoPlane`, from the straight line's crossing), its
+/// derivatives the implicit function's, -dg / g'(s) for the gap g.
 template <std::int32_t N, typename T>
 [[nodiscard]] GPUhdi() bool crossToPlane(const FreeState<N, T>& from, const TrackingSurface& plane, double fieldScale, FreeState<N, T>& to, std::array<Dual<N, T>, 2>& local)
 {
@@ -194,85 +197,41 @@ template <std::int32_t N, typename T>
   const D sinTheta = sinOf(theta);
   const D cotTheta = cosOf(theta) / sinTheta;
   const D rho = static_cast<T>(fieldScale) * (from[5] / sinTheta);
-  D s;
-  if (exactlyEqual(static_cast<double>(nz), 0.)) {
-    // Oriented so that the helix leaves through the plane's front (the
-    // normal and the direction on the same side, cos(delta) > 0): the
-    // crossing then has sin(delta + rho s) = sin(delta) - rho u, u the start's
-    // distance before the plane, solved for w = sin(rho s) without the
-    // cancellation at small rho (the line's -u / cos(delta) at rho = 0),
-    // s = (w / rho) asin(w) / w. asin recovers rho s within a quarter turn only.
-    const T phiL = atan2Of(ny, nx);
-    const D delta = phi + (-phiL);
-    const T side = cosOf(delta).v >= T(0.) ? T(1.) : T(-1.);
-    const D u = side * ((nx * (from[0] + (-static_cast<T>(plane.origin[0])))) + (ny * (from[1] + (-static_cast<T>(plane.origin[1])))));
-    const D sinDelta = side * sinOf(delta);
-    const D cosDelta = side * cosOf(delta);
-    const D sinEnd = sinDelta - (rho * u);
-    if (!(static_cast<double>(o2::gpu::CAMath::Abs(sinEnd.v)) < 1.) || !(static_cast<double>(cosDelta.v) > 0.)) {
-      return false; // missed, grazing, or along the plane: no crossing to bind to
-    }
-    const D cosEnd = sqrtOf((-(sinEnd * sinEnd)) + 1.);
-    if (!(static_cast<double>((cosEnd.v * cosDelta.v) + (sinEnd.v * sinDelta.v)) > 0.)) {
-      return false; // beyond a quarter turn
-    }
-    const D wOverRho = (-(u * cosDelta)) - ((sinDelta * u) * (sinEnd + sinDelta) / (cosDelta + cosEnd));
-    const D w = rho * wOverRho;
-    if (!(static_cast<double>(o2::gpu::CAMath::Abs(w.v)) < 1.)) {
-      return false;
-    }
-    s = wOverRho * o2::gtrk::detail::asinOverArgument(w);
-  } else if (exactlyEqual(static_cast<double>(nx), 0.) && exactlyEqual(static_cast<double>(ny), 0.)) {
-    if (!(static_cast<double>(o2::gpu::CAMath::Abs(cotTheta.v)) > 0.)) {
-      return false;
-    }
-    s = (((-1.) * from[2]) + static_cast<T>(plane.origin[2])) / cotTheta;
-  } else {
-    // A tilted plane: f(s) = n . (x(s) - origin) = 0 by Newton's method from
-    // the straight line's crossing, while each step shrinks; s's derivatives
-    // by the implicit function, -df / f'(s).
-    const std::array<D, 3> start{from[0], from[1], from[2]};
-    const auto f = [&](const D& at) {
-      const auto x = helixPointOf(start, phi, rho, cotTheta, at);
-      return (nx * (x[0] + (-static_cast<T>(plane.origin[0])))) + (ny * (x[1] + (-static_cast<T>(plane.origin[1])))) + (nz * (x[2] + (-static_cast<T>(plane.origin[2]))));
-    };
-    const auto slope = [&](T at) { return (nx * cosOf(phi.v + (rho.v * at))) + (ny * sinOf(phi.v + (rho.v * at))) + (nz * cotTheta.v); };
-    const T ahead = slope(0.);
-    if (!(static_cast<double>(o2::gpu::CAMath::Abs(ahead)) > 0.)) {
-      return false;
-    }
-    T at = -f(D{0.}).v / ahead;
-    T last = std::numeric_limits<T>::infinity();
-    for (std::int32_t step = 0; step < kMaxSteps; ++step) {
-      const T fs = slope(at);
-      if (!(static_cast<double>(o2::gpu::CAMath::Abs(fs)) > 0.)) {
-        return false;
-      }
-      const T change = f(D{at}).v / fs;
-      if (!(o2::gpu::CAMath::Abs(change) < last)) {
-        break; // no longer shrinking: at the root to rounding
-      }
-      last = o2::gpu::CAMath::Abs(change);
-      at -= change;
-    }
-    const D value = f(D{at});
-    // Closed to the plane's own precision (its geometry is floats), or no
-    // crossing: f's terms' size times float epsilon.
-    {
-      const auto x = helixPointOf<T>({from[0].v, from[1].v, from[2].v}, phi.v, rho.v, cotTheta.v, at);
-      T size = 0.;
-      for (std::uint32_t c = 0; c < 3; ++c) {
-        size += o2::gpu::CAMath::Abs(static_cast<T>(plane.normal[c])) * (o2::gpu::CAMath::Abs(x[c]) + o2::gpu::CAMath::Abs(static_cast<T>(plane.origin[c])));
-      }
-      if (!(o2::gpu::CAMath::Abs(value.v) <= static_cast<T>(std::numeric_limits<Scalar>::epsilon()) * size)) {
-        return false;
-      }
-    }
-    s = D{at};
-    const T fs = slope(at);
-    for (std::uint32_t k = 0; k < s.d.size(); ++k) {
-      s.d[k] = -value.d[k] / fs;
-    }
+  auto sinPhi = T(0.);
+  auto cosPhi = T(1.);
+  sincosOf(phi.v, sinPhi, cosPhi);
+  const detail::PlaneSolve<T> solve{.fromTarget = {from[0].v - static_cast<T>(plane.origin[0]), from[1].v - static_cast<T>(plane.origin[1]), from[2].v - static_cast<T>(plane.origin[2])},
+                                    .normal = {nx, ny, nz},
+                                    .sinPhi = sinPhi,
+                                    .cosPhi = cosPhi,
+                                    .sinTheta = sinTheta.v,
+                                    .cosTheta = cosOf(theta.v),
+                                    .kappa = rho.v};
+  // The straight line's crossing starts the solve, where the line crosses at all.
+  detail::PlanePoint<T> crossing = detail::planePointAt(solve, T(0.));
+  const bool haveStart = !exactlyEqual(crossing.slope, T(0.));
+  if (haveStart) {
+    crossing = detail::planePointAt(solve, -crossing.gap / crossing.slope);
+  }
+  // To the arithmetic's resolution of the path: a fit's chi2 takes the
+  // crossing as a smooth function of its parameters, which a solve stopped at
+  // the propagator's budget is not to that budget.
+  const T tolerance = std::numeric_limits<T>::epsilon() * (hypotOf(solve.fromTarget[0], solve.fromTarget[1], solve.fromTarget[2]) + o2::gpu::CAMath::Abs(crossing.path));
+  if (!detail::solveOntoPlane(solve, plane, PropagationDirection::kEither, haveStart, tolerance, crossing)) {
+    return false;
+  }
+  // The transverse path, and its derivatives by the implicit function.
+  const T at = crossing.path * sinTheta.v;
+  const std::array<D, 3> start{from[0], from[1], from[2]};
+  const auto x0 = helixPointOf(start, phi, rho, cotTheta, D{at});
+  const D value = (nx * (x0[0] + (-static_cast<T>(plane.origin[0])))) + (ny * (x0[1] + (-static_cast<T>(plane.origin[1])))) + (nz * (x0[2] + (-static_cast<T>(plane.origin[2]))));
+  const T slope = (nx * cosOf(phi.v + (rho.v * at))) + (ny * sinOf(phi.v + (rho.v * at))) + (nz * cotTheta.v);
+  if (!(static_cast<double>(o2::gpu::CAMath::Abs(slope)) > 0.)) {
+    return false;
+  }
+  D s{at};
+  for (std::uint32_t k = 0; k < s.d.size(); ++k) {
+    s.d[k] = -value.d[k] / slope;
   }
   const auto x = helixPointOf<D>({from[0], from[1], from[2]}, phi, rho, cotTheta, s);
   to[0] = x[0];

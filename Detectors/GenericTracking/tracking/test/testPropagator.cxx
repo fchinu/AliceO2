@@ -35,6 +35,8 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <numbers>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -456,6 +458,267 @@ BOOST_AUTO_TEST_CASE(ANaNParameterIsReportedNotFinite)
       }
     }
   }
+}
+
+/// The reference for a tilted plane, in long double and independent of the
+/// propagator's solve: the helix from the start state, every crossing of the
+/// target plane's whole normal in the search interval (the whole line where
+/// the plane is steep against the track, else the principal turn |kp s| <= pi),
+/// by dense sampling and bisection, and the crossing `propagate`'s rule takes.
+struct ReferenceCrossing {
+  bool found = false;
+  long double path = 0.L;
+  long double loc[2] = {};
+};
+
+static ReferenceCrossing referenceCrossing(const Propagator& prop, const BoundTrackState& st, const TrackingSurface& from, const TrackingSurface& to, PropagationDirection dir)
+{
+  using L = long double;
+  L r0[3];
+  for (std::int32_t i = 0; i < 3; ++i) {
+    r0[i] = static_cast<L>(from.origin[i]) + static_cast<L>(st.loc0()) * static_cast<L>(from.axis0[i]) + static_cast<L>(st.loc1()) * static_cast<L>(from.axis1[i]);
+  }
+  const L phi = st.phi();
+  const L theta = st.theta();
+  const L kp = static_cast<L>(st.qOverP()) * static_cast<L>(prop.bzKiloGauss) * static_cast<L>(o2::constants::math::B2C);
+  L n[3];
+  L o[3];
+  for (std::int32_t i = 0; i < 3; ++i) {
+    n[i] = to.normal[i];
+    o[i] = to.origin[i];
+  }
+  const auto point = [&](L s, L p[3]) {
+    const L psi = kp * s;
+    const L lin = std::abs(psi) < 1e-12L ? s : std::sin(psi) / kp;
+    const L ver = std::abs(psi) < 1e-12L ? 0.5L * kp * s * s : (1.L - std::cos(psi)) / kp;
+    p[0] = r0[0] + std::sin(theta) * (lin * std::cos(phi) - ver * std::sin(phi));
+    p[1] = r0[1] + std::sin(theta) * (lin * std::sin(phi) + ver * std::cos(phi));
+    p[2] = r0[2] + s * std::cos(theta);
+  };
+  const auto gap = [&](L s) {
+    L p[3];
+    point(s, p);
+    return n[0] * (p[0] - o[0]) + n[1] * (p[1] - o[1]) + n[2] * (p[2] - o[2]);
+  };
+  const L transverse = std::hypot(n[0], n[1]);
+  const bool steep = std::abs(n[2] * std::cos(theta)) > std::sin(theta) * transverse;
+  const L reach = steep || exactlyEqual(kp, 0.L) ? 2000.L : std::numbers::pi_v<L> / std::abs(kp);
+  constexpr std::int32_t kSamples = 20000;
+  std::vector<L> roots;
+  L previous = gap(-reach);
+  for (std::int32_t k = 1; k <= kSamples; ++k) {
+    const L s = -reach + 2.L * reach * k / kSamples;
+    const L g = gap(s);
+    if ((previous <= 0.L) != (g <= 0.L) || exactlyEqual(g, 0.L)) {
+      L a = s - 2.L * reach / kSamples;
+      L b = s;
+      for (std::int32_t it = 0; it < 200; ++it) {
+        const L m = 0.5L * (a + b);
+        ((gap(m) <= 0.L) == (gap(a) <= 0.L) ? a : b) = m;
+      }
+      roots.push_back(0.5L * (a + b));
+    }
+    previous = g;
+  }
+  ReferenceCrossing out;
+  if (roots.empty()) {
+    return out;
+  }
+  const auto offCentre = [&](L s) {
+    L p[3];
+    point(s, p);
+    L l0 = 0.L;
+    L l1 = 0.L;
+    for (std::int32_t i = 0; i < 3; ++i) {
+      l0 += (p[i] - o[i]) * static_cast<L>(to.axis0[i]);
+      l1 += (p[i] - o[i]) * static_cast<L>(to.axis1[i]);
+    }
+    return l0 * l0 + l1 * l1;
+  };
+  const L want = static_cast<L>(static_cast<std::int32_t>(dir));
+  std::size_t first = 0;
+  for (std::size_t k = 1; k < roots.size(); ++k) {
+    if (std::abs(roots[k]) < std::abs(roots[first])) {
+      first = k;
+    }
+  }
+  std::size_t taken = first;
+  if (roots[first] * want < 0.L) {
+    std::size_t best = roots.size();
+    for (std::size_t k = 0; k < roots.size(); ++k) {
+      if (roots[k] * want >= 0.L && (best == roots.size() || std::abs(roots[k]) < std::abs(roots[best]))) {
+        best = k;
+      }
+    }
+    if (best < roots.size() && offCentre(roots[best]) < offCentre(roots[first])) {
+      taken = best;
+    }
+  }
+  out.found = true;
+  out.path = roots[taken];
+  L p[3];
+  point(out.path, p);
+  for (std::int32_t i = 0; i < 3; ++i) {
+    out.loc[0] += (p[i] - o[i]) * static_cast<L>(to.axis0[i]);
+    out.loc[1] += (p[i] - o[i]) * static_cast<L>(to.axis1[i]);
+  }
+  return out;
+}
+
+/// On planes of any orientation -- barrel planes tilted out of the transverse
+/// plane, discs tilted off the beam, far beyond any alignment -- the propagator
+/// lands on the crossing of the whole stored normal that its rule takes, to the
+/// budget in path and position, in both directions and at low momentum.
+BOOST_AUTO_TEST_CASE(TiltedPlanesAreCrossedWhereTheWholeNormalSays)
+{
+  std::mt19937 rng(20261128);
+  std::uniform_real_distribution<double> unit(0., 1.);
+  std::int32_t compared = 0;
+  std::int32_t large = 0;
+  for (std::int32_t trial = 0; trial < 2000; ++trial) {
+    const bool disc = trial % 2 == 1;
+    const Propagator prop{.bzKiloGauss = trial % 6 < 2 ? 5.F : (trial % 6 < 4 ? 20.F : (trial % 6 == 4 ? 0.F : 2.F))};
+    const double tilt = (unit(rng) - 0.5) * (trial % 8 < 4 ? 0.01 : 0.6);
+    const double phi0 = 2. * kPi<double> * unit(rng);
+    double n[3];
+    double origin[3];
+    double startOrigin[3];
+    double startNormal[3];
+    if (disc) {
+      const double gamma = 2. * kPi<double> * unit(rng);
+      n[0] = std::sin(tilt) * std::cos(gamma);
+      n[1] = std::sin(tilt) * std::sin(gamma);
+      n[2] = std::cos(tilt);
+      origin[0] = 8. * (unit(rng) - 0.5);
+      origin[1] = 8. * (unit(rng) - 0.5);
+      origin[2] = 20. + 60. * unit(rng);
+      startOrigin[0] = 0.;
+      startOrigin[1] = 0.;
+      startOrigin[2] = 0.;
+      startNormal[0] = 0.;
+      startNormal[1] = 0.;
+      startNormal[2] = 1.;
+    } else {
+      const double rotate = 0.6 * (unit(rng) - 0.5);
+      const double radius = 5. + 40. * unit(rng);
+      n[0] = std::cos(tilt) * std::cos(phi0 + rotate);
+      n[1] = std::cos(tilt) * std::sin(phi0 + rotate);
+      n[2] = std::sin(tilt);
+      origin[0] = radius * std::cos(phi0);
+      origin[1] = radius * std::sin(phi0);
+      origin[2] = 30. * (unit(rng) - 0.5);
+      startOrigin[0] = 2.3 * std::cos(phi0);
+      startOrigin[1] = 2.3 * std::sin(phi0);
+      startOrigin[2] = 0.;
+      startNormal[0] = std::cos(phi0);
+      startNormal[1] = std::sin(phi0);
+      startNormal[2] = 0.;
+    }
+    const TrackingSurface from = tiltedPlane(startOrigin, startNormal, 1);
+    const TrackingSurface to = tiltedPlane(origin, n, 2);
+    const double theta = disc ? 0.05 + 0.5 * unit(rng) : 0.3 + 2.5 * unit(rng);
+    const double phi = disc ? 2. * kPi<double> * unit(rng) : phi0 + 0.6 * (unit(rng) - 0.5);
+    const double p = 0.05 + 2. * unit(rng);
+    const double charge = unit(rng) < 0.5 ? -1. : 1.;
+    const auto dir = trial % 3 == 0 ? PropagationDirection::kBackward : PropagationDirection::kForward;
+    BoundTrackState st = stateOn(from, phi, theta, charge / p);
+    const ReferenceCrossing ref = referenceCrossing(prop, st, from, to, dir);
+    const auto res = propagate(prop, st, from, to, dir);
+    const bool landed = res.status == PropagationStatus::kOk || res.status == PropagationStatus::kOutOfBounds;
+    BOOST_TEST_CONTEXT("trial " << trial << (disc ? " disc" : " barrel") << ", tilt " << tilt << ", p " << p << ", charge " << charge << ", theta " << theta)
+    {
+      if (!ref.found) {
+        BOOST_TEST(!landed);
+        continue;
+      }
+      if (!landed) {
+        // The reference's crossing exists, but the propagator may decline it
+        // for its own later tests: grazing or the wrong direction.
+        BOOST_TEST((res.status == PropagationStatus::kGrazing || res.status == PropagationStatus::kWrongDirection));
+        continue;
+      }
+      // The direction enters as float sines and cosines (`propagate`), an error
+      // across the track that a crossing at incidence c stretches by 1 / c
+      // along the plane.
+      const auto arrivedTheta = static_cast<double>(st.theta());
+      const auto arrivedPhi = static_cast<double>(st.phi());
+      const double direction[3]{std::sin(arrivedTheta) * std::cos(arrivedPhi), std::sin(arrivedTheta) * std::sin(arrivedPhi), std::cos(arrivedTheta)};
+      const long double along = kPosTol / std::abs(cosIncidence(to, direction));
+      BOOST_TEST(std::abs(static_cast<long double>(res.pathLength) - ref.path) < along * (1.L + std::abs(ref.path) / 100.L));
+      BOOST_TEST(std::abs(static_cast<long double>(st.loc0()) - ref.loc[0]) < along);
+      BOOST_TEST(std::abs(static_cast<long double>(st.loc1()) - ref.loc[1]) < along);
+      ++compared;
+      large += std::abs(tilt) > 0.1 ? 1 : 0;
+    }
+  }
+  BOOST_TEST_MESSAGE("tilted planes: " << compared << " crossings compared, " << large << " of them on tilts above 0.1 rad");
+  BOOST_TEST(compared > 600);
+  BOOST_TEST(large > 150);
+}
+
+/// The float solve (the follow's and the inactive rows' hole tests) on the same
+/// tilted planes, held to what a float resolves at these distances.
+BOOST_AUTO_TEST_CASE(TiltedPlanesInTheFloatSolve)
+{
+  std::mt19937 rng(20261129);
+  std::uniform_real_distribution<double> unit(0., 1.);
+  std::int32_t compared = 0;
+  for (std::int32_t trial = 0; trial < 1000; ++trial) {
+    const Propagator prop{.bzKiloGauss = 5.F};
+    const double tilt = 0.05 * (unit(rng) - 0.5);
+    const double phi0 = 2. * kPi<double> * unit(rng);
+    const double radius = 5. + 40. * unit(rng);
+    const double n[3] = {std::cos(tilt) * std::cos(phi0), std::cos(tilt) * std::sin(phi0), std::sin(tilt)};
+    const double origin[3] = {radius * std::cos(phi0), radius * std::sin(phi0), 0.};
+    const double startOrigin[3] = {2.3 * std::cos(phi0), 2.3 * std::sin(phi0), 0.};
+    const double startNormal[3] = {std::cos(phi0), std::sin(phi0), 0.};
+    const TrackingSurface from = tiltedPlane(startOrigin, startNormal, 1);
+    const TrackingSurface to = tiltedPlane(origin, n, 2);
+    BoundTrackState st = stateOn(from, phi0 + 0.4 * (unit(rng) - 0.5), 0.5 + 2. * unit(rng), (unit(rng) < 0.5 ? -1. : 1.) / (0.2 + 2. * unit(rng)));
+    const ReferenceCrossing ref = referenceCrossing(prop, st, from, to, PropagationDirection::kForward);
+    const auto res = propagate<Scalar>(prop, st, from, to, PropagationDirection::kForward);
+    const bool landed = res.status == PropagationStatus::kOk || res.status == PropagationStatus::kOutOfBounds;
+    BOOST_TEST_CONTEXT("trial " << trial << ", tilt " << tilt)
+    {
+      BOOST_TEST((ref.found || !landed));
+      if (ref.found && !landed) {
+        BOOST_TEST((res.status == PropagationStatus::kGrazing || res.status == PropagationStatus::kWrongDirection));
+      }
+      if (!ref.found || !landed) {
+        continue;
+      }
+      BOOST_TEST(std::abs(static_cast<long double>(st.loc0()) - ref.loc[0]) < 2e-4L);
+      BOOST_TEST(std::abs(static_cast<long double>(st.loc1()) - ref.loc[1]) < 2e-4L);
+    }
+    ++compared;
+  }
+  BOOST_TEST_MESSAGE("float solve: " << compared << " crossings compared");
+  BOOST_TEST(compared > 300);
+}
+
+/// A tilted plane (normal (0.6, 0, 0.8)) that a nearly transverse track at 2 T
+/// crosses twice within its first turn, at 82 and 263 cm, while the disc
+/// solve for the normal's z part alone lands a full circle out, near 628 cm,
+/// where the dropped transverse part happens to be almost zero: the nearest
+/// crossing is taken, not the one the branch starts from.
+BOOST_AUTO_TEST_CASE(TheNearestCrossingOfATiltedPlaneIsTaken)
+{
+  const Propagator prop{.bzKiloGauss = 20.F};
+  const double startOrigin[3] = {0., 0., 0.};
+  const double startNormal[3] = {0., 0., 1.};
+  const double origin[3] = {-0.00028913602, 0., 62.83185196};
+  const double normal[3] = {0.6, 0., 0.8};
+  const TrackingSurface from = tiltedPlane(startOrigin, startNormal, 1);
+  const TrackingSurface to = tiltedPlane(origin, normal, 2);
+  BoundTrackState st = stateOn(from, 0., 1.47062886, -1.66782057);
+  const ReferenceCrossing ref = referenceCrossing(prop, st, from, to, PropagationDirection::kForward);
+  BOOST_TEST_REQUIRE(ref.found);
+  BOOST_TEST(std::abs(ref.path - 82.11591L) < 1e-3L);
+  const auto res = propagate(prop, st, from, to, PropagationDirection::kForward);
+  BOOST_TEST_REQUIRE((res.status == PropagationStatus::kOk || res.status == PropagationStatus::kOutOfBounds));
+  BOOST_TEST(std::abs(static_cast<long double>(res.pathLength) - ref.path) < 1e-4L);
+  BOOST_TEST(std::abs(static_cast<long double>(st.loc0()) - ref.loc[0]) < kPosTol);
+  BOOST_TEST(std::abs(static_cast<long double>(st.loc1()) - ref.loc[1]) < kPosTol);
 }
 
 } // namespace o2::gtrk

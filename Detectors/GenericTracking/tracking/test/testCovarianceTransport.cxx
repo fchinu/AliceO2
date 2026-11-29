@@ -270,6 +270,57 @@ BOOST_AUTO_TEST_CASE(AnalyticJacobianAgreesWithTheReferenceAcrossTheAcceptance)
   BOOST_TEST(checked > 250);
 }
 
+/// On tilted planes (a barrel plane tilted out of the transverse plane, a disc
+/// tilted off the beam, both by 0.2 rad, far beyond alignment) the analytic
+/// Jacobian is the derivative of the propagation: the point lands on the plane
+/// of the whole normal the Jacobian is written for.
+BOOST_AUTO_TEST_CASE(AnalyticJacobianMatchesFiniteDifferencesOnTiltedPlanes)
+{
+  const Propagator prop;
+  const double barrelOrigin[3] = {17.2, 0., 3.};
+  const double barrelNormal[3] = {std::cos(0.2), 0., std::sin(0.2)};
+  const double discOrigin[3] = {2., -1., 60.};
+  const double discNormal[3] = {std::sin(0.2) * std::cos(0.7), std::sin(0.2) * std::sin(0.7), std::cos(0.2)};
+  const TrackingSurface pairs[2][2] = {{barrelPlane(3.4, 1), tiltedPlane(barrelOrigin, barrelNormal, 2)}, {discAt(0., 1), tiltedPlane(discOrigin, discNormal, 2)}};
+
+  std::int32_t checked = 0;
+  for (std::int32_t pair = 0; pair < 2; ++pair) {
+    for (const double pT : {0.1, 0.5, 2.0, 20.0}) {
+      for (const double theta : pair == 0 ? std::array<double, 3>{0.6, 1.2, 2.0} : std::array<double, 3>{0.1, 0.25, 0.4}) {
+        for (const double charge : {1., -1.}) {
+          for (const double phi : {0.0, 0.3, -0.4}) {
+            const BoundTrackState st = makeState(1, phi, theta, charge * std::sin(theta) / pT);
+            Scalar step[kNBoundParams] = {};
+            defaultDifferenceSteps(step);
+            Scalar ref[kJacobianSize] = {};
+            if (jacobianFiniteDifference(prop, st, pairs[pair][0], pairs[pair][1], PropagationDirection::kForward, step, ref) != PropagationStatus::kOk) {
+              continue;
+            }
+            BoundTrackState arrived = st;
+            BOOST_REQUIRE(propagate(prop, arrived, pairs[pair][0], pairs[pair][1], PropagationDirection::kForward).status == PropagationStatus::kOk);
+            const auto arrivedTheta = static_cast<double>(arrived.theta());
+            const auto arrivedPhi = static_cast<double>(arrived.phi());
+            const double direction[3]{std::sin(arrivedTheta) * std::cos(arrivedPhi), std::sin(arrivedTheta) * std::sin(arrivedPhi), std::cos(arrivedTheta)};
+            const double floor = 1e-3 / std::abs(cosIncidence(pairs[pair][1], direction));
+            SolenoidJacobian exactSol;
+            Scalar exact[kJacobianSize] = {};
+            BOOST_TEST((jacobianAnalytic<ExactScalar>(prop, st, pairs[pair][0], pairs[pair][1], PropagationDirection::kForward, exactSol) == PropagationStatus::kOk));
+            expandJacobian(exactSol, exact);
+            for (std::int32_t i = 0; i < kJacobianSize; ++i) {
+              BOOST_TEST_CONTEXT("pair " << pair << ", pT " << pT << ", theta " << theta << ", charge " << charge << ", phi " << phi << ", element " << i)
+              {
+                BOOST_TEST(std::abs(static_cast<double>(exact[i]) - static_cast<double>(ref[i])) < floor + 5e-3 * std::abs(static_cast<double>(ref[i])));
+              }
+            }
+            ++checked;
+          }
+        }
+      }
+    }
+  }
+  BOOST_TEST(checked > 100);
+}
+
 BOOST_AUTO_TEST_CASE(ScalarJacobianMatchesExactNearTheGrazingLimit)
 {
   const Propagator prop;
