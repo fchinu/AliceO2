@@ -260,7 +260,6 @@ void verify(VertexSource vertexSource, std::span<const VertexSeed> suppliedVerti
             .target = targetRow,
             .link = static_cast<std::uint16_t>(linkIndex),
             .lambda = o2::gpu::GPUCommonMath::ATan2(dz, o2::gpu::GPUCommonMath::Sqrt((dx * dx) + (dy * dy))),
-            .phi = o2::gpu::GPUCommonMath::ATan2(dy, dx),
           });
         }
       });
@@ -274,7 +273,6 @@ void verify(VertexSource vertexSource, std::span<const VertexSeed> suppliedVerti
     BOOST_TEST(view[i].target == expectedOrder[i].target);
     BOOST_TEST(view[i].link == expectedOrder[i].link);
     BOOST_TEST(view[i].lambda == expectedOrder[i].lambda);
-    BOOST_TEST(view[i].phi == expectedOrder[i].phi);
   }
 
   // This source's window wraps around phi = 0. The high-phi cell is visited

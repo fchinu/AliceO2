@@ -65,7 +65,6 @@ struct Count {
     .target = (element * 1000U) + k,
     .link = static_cast<std::uint16_t>(element % 5U),
     .lambda = static_cast<Scalar>(element) + (static_cast<Scalar>(k) * 0.125F),
-    .phi = -static_cast<Scalar>(element) - (static_cast<Scalar>(k) * 0.25F),
   };
 }
 
