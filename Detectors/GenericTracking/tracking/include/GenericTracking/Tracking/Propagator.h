@@ -481,14 +481,16 @@ GPUdi() PropagationResult propagate(const Propagator& prop, BoundParameters& sta
   const auto phi0 = static_cast<Solve>(state.phi());
 
   // The stored direction's sines and cosines in Scalar, the angles' own
-  // precision, then widened for the solve. The independent helix-closure sweep
-  // bounds the direction rounding together with the solve/storage error.
+  // precision (`preciseSincosOf`: the device approximation would be the
+  // solve's largest error), then widened for the solve. The independent
+  // helix-closure sweep bounds the direction rounding together with the
+  // solve/storage error.
   auto sinPhiStored = 0.F;
   auto cosPhiStored = 0.F;
   auto sinThetaStored = 0.F;
   auto cosThetaStored = 0.F;
-  sincosOf(state.phi(), sinPhiStored, cosPhiStored);
-  sincosOf(state.theta(), sinThetaStored, cosThetaStored);
+  preciseSincosOf(state.phi(), sinPhiStored, cosPhiStored);
+  preciseSincosOf(state.theta(), sinThetaStored, cosThetaStored);
   const auto sinPhi = static_cast<Solve>(sinPhiStored);
   const auto cosPhi = static_cast<Solve>(cosPhiStored);
   const auto sinTheta = static_cast<Solve>(sinThetaStored);

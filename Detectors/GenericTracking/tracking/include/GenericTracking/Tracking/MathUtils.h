@@ -99,11 +99,12 @@ struct DSincSeries {
 } // namespace detail
 
 /// sin(x)/x, 1 at 0. The quotient does not cancel: accurate to rounding for
-/// every x but 0, which it takes exactly.
+/// every x but 0, which it takes exactly -- with the precise sine
+/// (`preciseSinOf`), as every function of this family.
 template <typename T>
 GPUhdi() GPUAlwaysInline() T sinc(T x)
 {
-  return exactlyEqual(x, T(0)) ? T(1) : sinOf(x) / x;
+  return exactlyEqual(x, T(0)) ? T(1) : preciseSinOf(x) / x;
 }
 
 /// (1 - cos(x)) / x without forming the cancelling subtraction: x sinc(x/2)^2 / 2.
@@ -125,7 +126,7 @@ GPUhdi() GPUAlwaysInline() void sincVersine(T x, T& sincX, T& versineX)
   const T h = x / T(2);
   T s = T(0);
   T c = T(1);
-  sincosOf(h, s, c);
+  preciseSincosOf(h, s, c);
   const T sincH = exactlyEqual(h, T(0)) ? T(1) : s / h;
   sincX = sincH * c;
   versineX = T(0.5) * x * sincH * sincH;
@@ -147,7 +148,7 @@ GPUhdi() GPUAlwaysInline() T dSinc(T x)
     }
     return -(x / T(3)) * nested;
   }
-  return (cosOf(x) - sinc<T>(x)) / x;
+  return (preciseCosOf(x) - sinc<T>(x)) / x;
 }
 
 /// d/dx of versine, from the half angle h = x/2 without cancelling:
@@ -157,7 +158,7 @@ GPUhdi() GPUAlwaysInline() T dVersine(T x)
 {
   const T h = x / T(2);
   const T sincH = sinc<T>(h);
-  return sincH * (cosOf(h) - (T(0.5) * sincH));
+  return sincH * (preciseCosOf(h) - (T(0.5) * sincH));
 }
 
 /// sinc of a dual number: the value and its derivative chained.
