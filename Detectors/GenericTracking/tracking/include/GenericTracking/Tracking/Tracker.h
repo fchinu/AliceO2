@@ -316,6 +316,10 @@ class Tracker
     mFollowEndClusters = {};
     mFollowEndCount = {};
     mFollowEndState = {};
+    mFollowEndStatus = {};
+    mSelectedStartInner = {};
+    mSelectedStart = {};
+    mSelectedProposals = {};
   }
 
   /// The committed tracks (TrackStore.h): a component that adds a table of
@@ -507,10 +511,18 @@ class Tracker
     /// With the follow, each selected record's track as the follow and its
     /// refit left it, before the length cut and the pT floor after the follow
     /// drop any (one per selected record, in its order): its rows, their
-    /// count and its state; empty without the follow.
+    /// count, its state and its refit's status; empty without the follow.
     std::span<const ClusterList<kMaxClusters>> followEndClusters;
     std::span<const std::uint8_t> followEndCount;
     std::span<const BoundTrackState> followEndState;
+    std::span<const PropagationStatus> followEndStatus;
+    /// With the follow, each selected record's track as the follow started
+    /// from it and the follow's proposal for it, before the cut after the
+    /// follow drops any (one per selected record, in its order), for a
+    /// replay of the dropped tracks' follow; empty without.
+    std::span<const BoundTrackState> selectedStartInner;
+    std::span<const BoundTrackState> selectedStart;
+    std::span<const typename Follow<Det>::Proposal> selectedProposals;
   };
   using IterationObserver = std::function<void(const Tracker&, const IterationObservation&)>;
 
@@ -807,6 +819,10 @@ class Tracker
           mFollowEndClusters.assign(view.clusters + trackOffset, view.clusters + mRefit.size());
           mFollowEndCount.assign(view.count + trackOffset, view.count + mRefit.size());
           mFollowEndState.assign(view.state + trackOffset, view.state + mRefit.size());
+          mFollowEndStatus.assign(view.status + trackOffset, view.status + mRefit.size());
+          mSelectedStartInner.assign(mFollowStartInner.begin(), mFollowStartInner.end());
+          mSelectedStart.assign(mFollowStart.begin(), mFollowStart.end());
+          mSelectedProposals.assign(mFollow.proposals().begin(), mFollow.proposals().end());
         }
       }
     }
@@ -873,6 +889,10 @@ class Tracker
                                   .followEndClusters = started && followed ? std::span<const ClusterList<kMaxClusters>>{mFollowEndClusters} : std::span<const ClusterList<kMaxClusters>>{},
                                   .followEndCount = started && followed ? std::span<const std::uint8_t>{mFollowEndCount} : std::span<const std::uint8_t>{},
                                   .followEndState = started && followed ? std::span<const BoundTrackState>{mFollowEndState} : std::span<const BoundTrackState>{},
+                                  .followEndStatus = started && followed ? std::span<const PropagationStatus>{mFollowEndStatus} : std::span<const PropagationStatus>{},
+                                  .selectedStartInner = started && followed ? std::span<const BoundTrackState>{mSelectedStartInner} : std::span<const BoundTrackState>{},
+                                  .selectedStart = started && followed ? std::span<const BoundTrackState>{mSelectedStart} : std::span<const BoundTrackState>{},
+                                  .selectedProposals = started && followed ? std::span<const typename Follow<Det>::Proposal>{mSelectedProposals} : std::span<const typename Follow<Det>::Proposal>{},
                                 });
     }
     releaseIterationStorage();
@@ -1424,6 +1444,11 @@ class Tracker
   std::vector<ClusterList<kMaxClusters>> mFollowEndClusters;
   std::vector<std::uint8_t> mFollowEndCount;
   std::vector<BoundTrackState> mFollowEndState;
+  std::vector<PropagationStatus> mFollowEndStatus;
+  /// What the follow started from and proposed, before the cut after it, for an iteration observer only.
+  std::vector<BoundTrackState> mSelectedStartInner;
+  std::vector<BoundTrackState> mSelectedStart;
+  std::vector<typename Follow<Det>::Proposal> mSelectedProposals;
   SensorCells<Det> mSensorCells;
   // Every row's time box by layer, for the last-row trim's chance density (`buildOccupancy`).
   BoundedVector<std::uint32_t> mOccupancyOffsets;

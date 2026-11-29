@@ -424,6 +424,16 @@ class CompleteAnatomy
     }
   }
 
+  /// The CSV of the dropped tracks' missing rows (`droppedFollow`).
+  void openDroppedFollow(const std::string& csv)
+  {
+    mDroppedCsv = std::make_unique<std::ofstream>(csv);
+    if (!*mDroppedCsv) {
+      throw std::runtime_error("cannot write " + csv);
+    }
+    *mDroppedCsv << "iteration,selected,particle,origin,pdg,motherPdg,pt,count,cut,agrees,row,layer,side,verdict,outcome,chi2,stepLayer,walkSteps,walkEnd,walkLastLayer\n";
+  }
+
   /// The CSV of the inner losses (`innerLoss`).
   void openInnerLoss(const std::string& csv)
   {
@@ -523,6 +533,9 @@ class CompleteAnatomy
     };
     if (mInnerLossCsv) {
       innerLoss(iteration, replayed, particles, holder, parameters);
+    }
+    if (mDroppedCsv) {
+      droppedFollow(iteration, ownUsed, parameters, frame, geometry, propagator);
     }
 
     // The fate is decided anew each iteration; a short track's diagnosis is
@@ -3386,6 +3399,146 @@ class CompleteAnatomy
                           walk.steps.empty() ? -1 : static_cast<std::int32_t>(walk.end), walk.steps.empty() ? -1 : static_cast<std::int32_t>(walk.steps.back().layer), targets, ((targets >> nextLayer) & 1U) != 0U ? 1 : 0, ownOutcome, ownChi2, ownStepLayer, walk.raw.size(), walk.kept, static_cast<std::int32_t>(walk.refit), walk.dropped == next ? 1 : 0, walk.refused == next ? 1 : 0, holder[next] == kNoTrack ? 0 : (particles[holder[next]] == particle ? 1 : (particles[holder[next]] == study::kNoTrackParticle ? 3 : 2)), nextAt);
     }
     *mInnerLossCsv << text;
+  }
+
+  /// What the follow did with a row of a dropped track's particle that the
+  /// track lacks (`droppedFollow`): a candidate of a step, refused there by
+  /// the step's test (StepOutcome) or passing and then not on the track --
+  /// removed as the unconfirmed last row, refused at the layout's end, lost
+  /// after the walk (the bid or the trim), or another row taken; not a
+  /// candidate while a step searched its layer; its layer never searched.
+  enum class DroppedVerdict : std::uint8_t { kRefused,
+                                             kUnconfirmed,
+                                             kRefusedEnd,
+                                             kLostAfter,
+                                             kOtherTaken,
+                                             kNotCandidate,
+                                             kNotSearched };
+
+  /// The tracks the cut after the follow dropped (`keptAfterFollow`: too
+  /// few rows, or below the pT floor for them) whose record carries one
+  /// particle on every row: their follow replayed from the states it started
+  /// from on the mask it read, and for each row of the particle on a layer
+  /// the track lacks, the row's place against the track's own rows
+  /// (0 inner, 1 between, 2 outer, by hypot(r, z - vz)) and what the walk
+  /// on that side (inward for inner rows, else outward) did with it
+  /// (DroppedVerdict; at its first step that had it as a candidate, its
+  /// StepOutcome, chi2 and the step's layer, else -1), with that walk's
+  /// steps, end (FollowEnd) and last layer. One CSV line per such row;
+  /// `cut` 0 too few rows, 1 the pT floor; `agrees`, whether the replay's
+  /// proposal is the iteration's.
+  template <typename Observation>
+  void droppedFollow(const Observation& iteration, std::vector<std::uint8_t>& used, const IterationParameters<Det>& parameters, const TimeFrame<Det>& frame, const TrackingGeometry<Det>& geometry, const Propagator& propagator)
+  {
+    if (!parameters.follow || iteration.selectedProposals.empty()) {
+      return;
+    }
+    const auto records = iteration.selection->records();
+    const auto selected = iteration.selection->selected();
+    // The dropped tracks of a record of one particle, by their place among the selected.
+    std::vector<std::uint32_t> dropped;
+    std::vector<std::uint64_t> owner;
+    for (std::uint32_t at = 0; at < selected.size(); ++at) {
+      const auto count = iteration.followEndCount[at];
+      if (iteration.followEndStatus[at] != PropagationStatus::kOk || keptAfterFollow(parameters, count, iteration.followEndState[at])) {
+        continue;
+      }
+      const std::span<const std::uint32_t> record{records.clusters[selected[at]].index, static_cast<std::size_t>(records.count[selected[at]])};
+      const auto particle = study::goodParticle(mTruth->rows, record);
+      if (particle != study::kNoTrackParticle && mChains->find(particle) != nullptr) {
+        dropped.push_back(at);
+        owner.push_back(particle);
+      }
+    }
+    std::vector<Replay> replays(dropped.size());
+    std::vector<ClusterList<kMaxClusters>> roads(dropped.size());
+    std::vector<std::uint8_t> agrees(dropped.size(), 0U);
+    withFollowStage(iteration, parameters, frame, geometry, propagator, used.data(), iteration.trackOffset, [&](const auto& stage) {
+      o2::gtrk::detail::parallelFor(*mArena, 0U, static_cast<std::uint32_t>(dropped.size()), 256, [&](std::uint32_t a, std::uint32_t b) {
+        for (auto i = a; i < b; ++i) {
+          const auto at = dropped[i];
+          const auto& proposal = iteration.selectedProposals[at];
+          // The road: the track's rows less the ones its follow added.
+          const std::span<const std::uint32_t> rows{iteration.followEndClusters[at].index, iteration.followEndCount[at]};
+          const auto road = roadOf(rows, &proposal);
+          auto& list = roads[i];
+          for (std::uint32_t k = 0; k < kMaxClusters; ++k) {
+            list.index[k] = k < road.size() ? road[k] : kNoRow;
+          }
+          Walk outward;
+          const auto walked = recordFollow(stage, iteration.selectedStartInner[at], iteration.selectedStart[at], list, static_cast<std::uint8_t>(road.size()), replays[i], outward);
+          // The iteration's proposal is what the bid kept: a prefix of the walk's.
+          agrees[i] = walked.inwardCount >= proposal.inwardCount && walked.outwardCount >= proposal.outwardCount && std::equal(proposal.inward, proposal.inward + proposal.inwardCount, walked.inward) && std::equal(proposal.outward, proposal.outward + proposal.outwardCount, walked.outward) ? 1U : 0U;
+          replays[i].outward.push_back(std::move(outward));
+        }
+      });
+    });
+    std::string text;
+    for (std::size_t i = 0; i < dropped.size(); ++i) {
+      const auto at = dropped[i];
+      const auto particle = owner[i];
+      const auto found = mTruth->particles.find(particle);
+      const bool truth = found != mTruth->particles.end();
+      const float vz = truth ? found->second.vz : 0.F;
+      const std::span<const std::uint32_t> rows{iteration.followEndClusters[at].index, iteration.followEndCount[at]};
+      const auto distance = [&](std::uint32_t row) { return std::hypot(mTruth->rows[row].r, mTruth->rows[row].z - vz); };
+      std::uint64_t layers = 0U;
+      float nearest = std::numeric_limits<float>::max();
+      float furthest = 0.F;
+      for (const auto row : rows) {
+        if (mTruth->rows[row].carries(particle)) {
+          layers |= std::uint64_t{1} << mTruth->rows[row].layer;
+          nearest = std::min(nearest, distance(row));
+          furthest = std::max(furthest, distance(row));
+        }
+      }
+      const auto& replay = replays[i];
+      const auto& proposal = iteration.selectedProposals[at];
+      const bool cutByLength = iteration.followEndCount[at] < parameters.minClustersAfterFollow;
+      for (const auto row : rowsOf(particle)) {
+        const auto layer = mTruth->rows[row].layer;
+        if (((layers >> layer) & 1U) != 0U) {
+          continue;
+        }
+        const auto place = distance(row);
+        const std::int32_t side = place < nearest ? 0 : (place > furthest ? 2 : 1);
+        const Walk& walk = side == 0 ? static_cast<const Walk&>(replay) : replay.outward.front();
+        auto verdict = DroppedVerdict::kNotSearched;
+        std::int32_t outcome = -1;
+        Scalar chi2 = -1.F;
+        std::int32_t stepLayer = -1;
+        bool searched = false;
+        for (const auto& step : walk.steps) {
+          const auto seen = std::ranges::find(step.candidates, row, &Candidate::row);
+          if (seen != step.candidates.end()) {
+            outcome = static_cast<std::int32_t>(seen->outcome);
+            chi2 = seen->chi2;
+            stepLayer = static_cast<std::int32_t>(step.layer);
+            break;
+          }
+          searched = searched || std::ranges::any_of(step.targets, [&](const TargetSeen& target) { return target.layer == layer; });
+        }
+        if (outcome >= 0) {
+          const bool proposed = std::find(proposal.inward, proposal.inward + proposal.inwardCount, row) != proposal.inward + proposal.inwardCount || std::find(proposal.outward, proposal.outward + proposal.outwardCount, row) != proposal.outward + proposal.outwardCount;
+          if (static_cast<StepOutcome>(outcome) != StepOutcome::kPasses) {
+            verdict = DroppedVerdict::kRefused;
+          } else if (walk.dropped == row) {
+            verdict = DroppedVerdict::kUnconfirmed;
+          } else if (walk.refused == row) {
+            verdict = DroppedVerdict::kRefusedEnd;
+          } else if (proposed) {
+            verdict = DroppedVerdict::kLostAfter;
+          } else {
+            verdict = DroppedVerdict::kOtherTaken;
+          }
+        } else if (searched) {
+          verdict = DroppedVerdict::kNotCandidate;
+        }
+        text += std::format("{},{},{},{},{},{},{:.4f},{},{},{},{},{},{},{},{},{:.5g},{},{},{},{}\n", iteration.iteration, at, particle, truth ? static_cast<std::int32_t>(found->second.origin) : -1, truth ? found->second.pdg : 0, truth ? found->second.motherPdg : 0, truth ? static_cast<double>(found->second.pt) : 0., iteration.followEndCount[at], cutByLength ? 0 : 1, agrees[i],
+                            row, static_cast<std::int32_t>(layer), side, static_cast<std::int32_t>(verdict), outcome, static_cast<double>(chi2), stepLayer, walk.steps.size(), walk.steps.empty() ? -1 : static_cast<std::int32_t>(walk.end), walk.steps.empty() ? -1 : static_cast<std::int32_t>(walk.steps.back().layer));
+      }
+    }
+    *mDroppedCsv << text;
   }
 
   struct Recorder : follow::NoObserver {
@@ -8581,6 +8734,7 @@ class CompleteAnatomy
   std::vector<std::uint8_t> mInStepKink;        ///< for an inward unconfirmed drop: the true kink over the step that took the dropped row
   std::vector<std::uint64_t> mLayersHeld;       ///< the good track's layers, a bit each (0: no good track), for `writeFates`
   std::unique_ptr<std::ofstream> mWalkCsv;      ///< --truth-walk: one line per step of the truth walks
+  std::unique_ptr<std::ofstream> mDroppedCsv;   ///< --dropped-follow: one line per missing row of a dropped track's particle
   std::unique_ptr<std::ofstream> mInnerLossCsv; ///< --inner-loss: one line per good track lacking rows its particle has before its first
   /// The truth walks' predictions against the cluster, unselected, for the
   /// robust summary: [inward, outward][target layer][pT bin].

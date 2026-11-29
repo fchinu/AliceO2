@@ -161,6 +161,7 @@ struct Options { // NOLINT(clang-analyzer-optin.performance.Padding)
   std::string tofRows;        ///< --tof-rows
   std::string joinStudy;      ///< --join-study
   std::string fakesOut;       ///< --fakes-out
+  std::string recordFates;    ///< --record-fates
   std::string followSteps;    ///< --follow-steps
   std::string cloneJoins;     ///< --clone-joins
   bool materialCheck = false; ///< --material-check
@@ -174,6 +175,7 @@ struct Options { // NOLINT(clang-analyzer-optin.performance.Padding)
   std::string stepAnatomy;               ///< --step-anatomy: the CSV of the replayed steps
   std::string truthWalk;                 ///< --truth-walk: the CSV of the truth walks' steps
   std::string innerLoss;                 ///< --inner-loss: the CSV of the good tracks lacking their particle's inner rows
+  std::string droppedFollow;             ///< --dropped-follow: the CSV of the dropped tracks' missing rows
   std::string fateOut;                   ///< --fate-out: the CSV of every class particle's fate
   std::string breakdown;                 ///< --breakdown: where the last run's tracks sit, a JSON line
   std::string breakdownParticles;        ///< --breakdown-particles: the same per particle of the class, a CSV
@@ -2141,6 +2143,9 @@ std::int32_t track(const Options& options) // NOLINT(readability-function-size):
   if (options.funnel && !truth) {
     throw std::runtime_error("--funnel needs the MC truth");
   }
+  if (!options.recordFates.empty() && !options.funnel) {
+    throw std::runtime_error("--record-fates needs --funnel");
+  }
   std::optional<study::StageFunnel<Det, Controller>> funnel;
   // --vertex-study: the vertexer on the vertexing pass's triplets against
   // the truth, and its replay (VertexStudy.h).
@@ -2250,6 +2255,9 @@ std::int32_t track(const Options& options) // NOLINT(readability-function-size):
     }
     if (!options.innerLoss.empty()) {
       completeAnatomy->openInnerLoss(options.innerLoss);
+    }
+    if (!options.droppedFollow.empty()) {
+      completeAnatomy->openDroppedFollow(options.droppedFollow);
     }
     if (options.truthWalkIteration >= 0) {
       completeAnatomy->setWalkIteration(static_cast<std::uint32_t>(options.truthWalkIteration));
@@ -2807,6 +2815,9 @@ std::int32_t track(const Options& options) // NOLINT(readability-function-size):
     if (funnel) {
       for (const auto& line : funnel->report(trackRows(*result.store))) {
         std::cout << line << '\n';
+      }
+      if (!options.recordFates.empty()) {
+        funnel->writeAfterFit(options.recordFates, trackRows(*result.store));
       }
       std::vector<std::uint32_t> trackIterations(result.store->size());
       for (std::uint32_t track = 0; track < trackIterations.size(); ++track) {
