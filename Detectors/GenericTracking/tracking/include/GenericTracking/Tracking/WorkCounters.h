@@ -134,6 +134,8 @@ enum class WorkCounter : std::uint8_t {
   kPairBetweenBoundIn,         ///< of kPairBetweenBound, candidates inside the window
   kPairTestsIn,                ///< of kPairTests, inside the window
   kPairLongitudinalTestsIn,    ///< candidates reaching the longitudinal test (kPairTransverse) that are inside the window
+  kPairLongitudinalRefused,      ///< longitudinal tests refused by their bound before the arcs (`detail::longitudinalRefused`)
+  kPairLongitudinalRefusedWrong, ///< of them, pairs the full test passes (the full test runs on each here): always 0
   kTrackletShape,              ///< candidates whose line crosses a measurement outside its slope interval (shapeTest)
   kTripletShape,               ///< thirds whose triplet's line crosses a measurement outside its slope interval
   kFollowInactiveTail,         ///< rows a walk's tail took on inactive layers (`FollowStage::inactiveLayerTail`)
