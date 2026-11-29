@@ -309,8 +309,11 @@ class TrackletStage
 
   /// A source's last gap and its part of the pair's own kink, per cached
   /// vertex (`gapScattering`): a query's candidates come in the grid's order,
-  /// so that neighbours mostly share their target's gap.
+  /// so that neighbours mostly share their target's gap. With the gap row of
+  /// the last link: a query's candidates share it.
   struct BetweenMemo {
+    std::uint32_t link = ~0U;     ///< none yet
+    std::uint32_t gapRow = 0U;    ///< `gapRowAt` of the source on that link
     std::uint32_t gapIndex = ~0U; ///< none yet
     GapScattering part{};
   };
@@ -696,9 +699,14 @@ class TrackletStage
         return PairScattering{};
       }
       const auto& material = *mParameters->material;
-      const std::uint32_t gapIndex = material.gapIndex(material.gapRowAt(link, between.phiBin, between.second), targetLayer, LinkMaterial<Det>::second(targetLayer, target.r, target.z));
+      if (link != memo.link) {
+        memo.link = link;
+        memo.gapRow = material.gapRowAt(link, between.phiBin, between.second);
+      }
+      const std::uint32_t gapIndex = material.gapIndex(memo.gapRow, targetLayer, LinkMaterial<Det>::second(targetLayer, target.r, target.z));
       if (gapIndex != memo.gapIndex) {
-        memo = {.gapIndex = gapIndex, .part = gapScattering(material.gaps[gapIndex], mParameters->pairCut, spanX, highland)};
+        memo.gapIndex = gapIndex;
+        memo.part = gapScattering(material.gaps[gapIndex], mParameters->pairCut, spanX, highland);
       }
       return pairBetween(memo.part, mParameters->pairCut, g2, source, target);
     };
