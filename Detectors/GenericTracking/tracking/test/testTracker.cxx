@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace o2::gtrk
@@ -187,6 +188,32 @@ BOOST_AUTO_TEST_CASE(EndTimeframeGivesTheMemoryBack)
       }
     }
   }
+}
+
+/// The dead sensors land in the mask, every other sensor live, the last
+/// timeframe's cleared; a sensor beyond the layout's throws, the mask kept.
+BOOST_AUTO_TEST_CASE(DeadSensorsMarkTheMaskAndOneBeyondTheLayoutThrows)
+{
+  Controller tracker{iterationSettings(), Fixture::kBeamConstraint, noMaterial<Det>(), std::make_shared<BoundedMemoryResource>(), 1U, 1};
+  const auto mask = tracker.deadMask();
+  BOOST_REQUIRE(mask.size() == static_cast<std::size_t>(Det::nSensors));
+  BOOST_TEST(std::ranges::none_of(mask, [](std::uint8_t dead) { return dead != 0U; }));
+
+  const std::array<SensorID, 2> first{0U, static_cast<SensorID>(Det::nSensors - 1)};
+  tracker.setDeadSensors(first);
+  BOOST_TEST(std::ranges::count(mask, std::uint8_t{1U}) == 2);
+  BOOST_TEST(mask.front() == 1U);
+  BOOST_TEST(mask.back() == 1U);
+
+  const std::array<SensorID, 1> second{1U};
+  tracker.setDeadSensors(second);
+  BOOST_TEST(std::ranges::count(mask, std::uint8_t{1U}) == 1);
+  BOOST_TEST(mask[1] == 1U);
+
+  const std::array<SensorID, 2> beyond{0U, static_cast<SensorID>(Det::nSensors)};
+  BOOST_CHECK_THROW(tracker.setDeadSensors(beyond), std::out_of_range);
+  BOOST_TEST(std::ranges::count(mask, std::uint8_t{1U}) == 1);
+  BOOST_TEST(mask[1] == 1U);
 }
 
 } // namespace o2::gtrk
