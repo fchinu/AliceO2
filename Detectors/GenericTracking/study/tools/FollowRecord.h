@@ -30,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -57,12 +58,17 @@ struct FollowTarget {
 
 /// One step of a replayed follow: the layer it stepped from, its state and
 /// factors before it, the row it stepped from, what it visited, the row it
-/// took and that row's chi2, and whether it looked ahead.
+/// took and that row's chi2, and whether it looked ahead. A step onto a dead
+/// sensor without a measurement (`deadStep`) is a step of its own: its layer
+/// the dead one, its state on that sensor, `from` the row before it; what the
+/// search saw from there is its. The steps of one search -- the walk's step
+/// from a row and the dead steps it went on with -- are `followSearchAround`'s.
 struct FollowStep {
   LayerID layer = 0;
   BoundTrackState state;
   CovarianceFactors factors;
   std::uint32_t from = 0U;
+  SensorID dead = kInvalidSensorID; ///< the dead sensor it started on; kInvalidSensorID for a step from a row
   std::vector<FollowCandidate> candidates;
   std::vector<FollowTarget> targets;
   std::uint32_t choice = 0U;
@@ -78,9 +84,9 @@ struct FollowStep {
     Scalar nextChi2 = 0.F;
   };
   std::vector<Lookahead> lookaheads;
-  /// The step's targets without a row, each with whether `crossesSensor`
-  /// called it crossed.
-  std::vector<std::pair<LayerID, bool>> holes;
+  /// The step's targets without a row, each with what `crossesSensor`
+  /// called it: a live sensor crossed (a hole), dead sensors only, none.
+  std::vector<std::pair<LayerID, Crossing>> holes;
 };
 
 /// One direction of a replayed follow: its steps and the rows it proposed,
@@ -123,7 +129,19 @@ struct FollowRecorder : follow::NoObserver {
     walk->steps.push_back(std::move(one));
   }
   void target(LayerID layer, const CandidateWindow& window) const { walk->steps.back().targets.push_back({.layer = layer, .window = window}); }
-  void hole(LayerID layer, bool crossed) const { walk->steps.back().holes.emplace_back(layer, crossed); }
+  void hole(LayerID layer, Crossing crossing) const { walk->steps.back().holes.emplace_back(layer, crossing); }
+  /// The search going on from a dead sensor: a step of its own, from the same row.
+  void deadStep(LayerID layer, SensorID sensor, const BoundParameters& state, const CovarianceFactors& factors) const
+  {
+    FollowStep one;
+    one.layer = layer;
+    one.state = withCovariance(state, factors);
+    one.factors = factors;
+    one.from = *from;
+    one.choice = kNoFollowRow;
+    one.dead = sensor;
+    walk->steps.push_back(std::move(one));
+  }
   void candidate(LayerID layer, std::uint32_t row, StepOutcome outcome, Scalar chi2) const { walk->steps.back().candidates.push_back({.row = row, .outcome = outcome, .chi2 = chi2, .layer = layer}); }
   void taken(std::uint32_t row, Scalar chi2) const
   {
@@ -139,19 +157,57 @@ struct FollowRecorder : follow::NoObserver {
   void end(FollowEnd why) const { walk->end = why; }
 };
 
+/// The steps of the search \a steps[\a at] is one of: the walk's step from a
+/// row and the dead steps it went on with (`FollowStep::dead`), in order. The
+/// row the search took, and the lookahead's ranking, are its last step's.
+[[nodiscard]] inline std::span<const FollowStep> followSearchAround(const std::vector<FollowStep>& steps, std::size_t at)
+{
+  std::size_t first = at;
+  while (first > 0U && steps[first].dead != kInvalidSensorID) {
+    --first;
+  }
+  std::size_t end = at + 1U;
+  while (end < steps.size() && steps[end].dead != kInvalidSensorID) {
+    ++end;
+  }
+  return std::span<const FollowStep>{steps}.subspan(first, end - first);
+}
+
+/// \a walk's last search (`followSearchAround`): the one it ended on. Empty
+/// without steps.
+[[nodiscard]] inline std::span<const FollowStep> followLastSearch(const FollowWalk& walk)
+{
+  return walk.steps.empty() ? std::span<const FollowStep>{} : followSearchAround(walk.steps, walk.steps.size() - 1U);
+}
+
+/// The layer \a walk's last search stepped from (`followLastSearch`), where a
+/// walk past a dead sensor is put back; -1 without steps.
+[[nodiscard]] inline std::int32_t followEndLayer(const FollowWalk& walk)
+{
+  return walk.steps.empty() ? -1 : static_cast<std::int32_t>(followLastSearch(walk).front().layer);
+}
+
+/// \a cells as \a iteration's follow read them: with its dead sensors
+/// (`followDead`), where it kept them.
+template <typename Observation>
+[[nodiscard]] SensorCellsView followCellsOf(const Observation& iteration, SensorCellsView cells)
+{
+  if (iteration.followDead != nullptr) {
+    cells.dead = iteration.followDead;
+  }
+  return cells;
+}
+
 /// \a body(stage), the follow stage of \a iteration (an iteration's
 /// observation) as it ran: with the beam line and the shape test or without,
 /// reading the used mask \a used, the frames' widths \a widthPS and the
 /// sensor cells \a cells, its tracks from \a first; its dead sensors those
-/// the follow read (`followDead`), so the replay steps past a dead layer as
-/// the follow went.
+/// the follow read (`followCellsOf`), so the replay steps past a dead layer
+/// as the follow went.
 template <DetectorLayout Det, typename Observation, typename Prop, typename Body>
 void withFollowStage(const Observation& iteration, const IterationParameters<Det>& parameters, const TimeFrame<Det>& frame, const TrackingGeometry<Det>& geometry, const Prop& propagator, const std::uint8_t* used, const std::uint32_t* widthPS, const SensorCellsView& cells, std::uint32_t first, const Body& body)
 {
-  SensorCellsView read = cells;
-  if (iteration.followDead != nullptr) {
-    read.dead = iteration.followDead;
-  }
+  const SensorCellsView read = followCellsOf(iteration, cells);
   withBools(
     [&]<bool BeamLine, bool Shape>(std::bool_constant<BeamLine>, std::bool_constant<Shape>) {
       const FollowStage<Det, BeamLine, Shape> stage{&parameters, &frame, &geometry, propagator, iteration.tracks->view(), used, widthPS, read, nullptr, parameters.sharedInnermost == 0U, first};

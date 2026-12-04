@@ -3312,9 +3312,10 @@ class CompleteAnatomy
         ownChi2 = seen->chi2;
         ownStepLayer = static_cast<std::int32_t>(step->layer);
       }
+      // The layers the last search targeted, past any dead sensor it went on over.
       std::uint64_t targets = 0U;
-      if (!walk.steps.empty()) {
-        for (const auto& target : walk.steps.back().targets) {
+      for (const auto& step : followLastSearch(walk)) {
+        for (const auto& target : step.targets) {
           targets |= std::uint64_t{1} << target.layer;
         }
       }
@@ -3323,7 +3324,7 @@ class CompleteAnatomy
       const auto& state = view.state[track];
       text += std::format("{},{},{},{},{},{:.4f},{:.3f},{:.4f},{},{},{},{},{},{},{},{},{},{},{},{},{:.5g},{},{},{},{},{},{},{},{}\n", iteration.iteration, track, particle, truth ? static_cast<std::int32_t>(found->second.origin) : -1, truth ? found->second.pdg : 0, truth ? static_cast<double>(found->second.pt) : 0., truth ? static_cast<double>(found->second.eta) : 0.,
                           static_cast<double>(std::sin(state.theta()) / std::abs(state.qOverP())), rows.size(), std::abs(state.qOverP()) * follow::kMinMomentumGeV > 1.F ? 1 : 0, parameters.sharedInnermost == 0U ? 1 : 0, static_cast<std::int32_t>(firstLayer), static_cast<std::int32_t>(nextLayer), std::popcount(missing), walk.steps.size(),
-                          walk.steps.empty() ? -1 : static_cast<std::int32_t>(walk.end), walk.steps.empty() ? -1 : static_cast<std::int32_t>(walk.steps.back().layer), targets, ((targets >> nextLayer) & 1U) != 0U ? 1 : 0, ownOutcome, ownChi2, ownStepLayer, walk.raw.size(), walk.kept, static_cast<std::int32_t>(walk.refit), walk.dropped == next ? 1 : 0, walk.refused == next ? 1 : 0, holder[next] == kNoTrack ? 0 : (particles[holder[next]] == particle ? 1 : (particles[holder[next]] == kNoTrackParticle ? 3 : 2)), nextAt);
+                          walk.steps.empty() ? -1 : static_cast<std::int32_t>(walk.end), followEndLayer(walk), targets, ((targets >> nextLayer) & 1U) != 0U ? 1 : 0, ownOutcome, ownChi2, ownStepLayer, walk.raw.size(), walk.kept, static_cast<std::int32_t>(walk.refit), walk.dropped == next ? 1 : 0, walk.refused == next ? 1 : 0, holder[next] == kNoTrack ? 0 : (particles[holder[next]] == particle ? 1 : (particles[holder[next]] == kNoTrackParticle ? 3 : 2)), nextAt);
     }
     *mInnerLossCsv << text;
   }
@@ -3446,7 +3447,7 @@ class CompleteAnatomy
           verdict = DroppedVerdict::kNotCandidate;
         }
         text += std::format("{},{},{},{},{},{},{:.4f},{},{},{},{},{},{},{},{},{:.5g},{},{},{},{}\n", iteration.iteration, at, particle, truth ? static_cast<std::int32_t>(found->second.origin) : -1, truth ? found->second.pdg : 0, truth ? found->second.motherPdg : 0, truth ? static_cast<double>(found->second.pt) : 0., iteration.followEndCount[at], cutByLength ? 0 : 1, agrees[i],
-                            row, static_cast<std::int32_t>(layer), static_cast<std::int32_t>(side), static_cast<std::int32_t>(verdict), outcome, static_cast<double>(chi2), stepLayer, walk.steps.size(), walk.steps.empty() ? -1 : static_cast<std::int32_t>(walk.end), walk.steps.empty() ? -1 : static_cast<std::int32_t>(walk.steps.back().layer));
+                            row, static_cast<std::int32_t>(layer), static_cast<std::int32_t>(side), static_cast<std::int32_t>(verdict), outcome, static_cast<double>(chi2), stepLayer, walk.steps.size(), walk.steps.empty() ? -1 : static_cast<std::int32_t>(walk.end), followEndLayer(walk));
       }
     }
     *mDroppedCsv << text;
@@ -3896,12 +3897,14 @@ class CompleteAnatomy
         if (walk.dropped == kNoRow || walk.steps.empty() || !walk.agrees) {
           return;
         }
-        const auto& last = walk.steps.back();
+        // The refusing search, past any dead sensor it went on over.
         bool ownGated = false;
         bool otherGated = false;
-        for (const auto& candidate : last.candidates) {
-          if (candidate.outcome == StepOutcome::kChi2) {
-            (mTruth->rows[candidate.row].carries(particle) ? ownGated : otherGated) = true;
+        for (const auto& last : followLastSearch(walk)) {
+          for (const auto& candidate : last.candidates) {
+            if (candidate.outcome == StepOutcome::kChi2) {
+              (mTruth->rows[candidate.row].carries(particle) ? ownGated : otherGated) = true;
+            }
           }
         }
         const std::uint32_t seen = ownGated ? kSeenOwnGated : (otherGated ? kSeenOtherGated : kSeenNone);
@@ -4298,7 +4301,7 @@ class CompleteAnatomy
             const auto& window = target->window;
             out.rhoWindow = windowRho(parameters, *step, layer, window, gate, taken.valid ? taken.sqrtDet : 0., direction, frame, geometry, material, propagator, [row](std::uint32_t candidate) { return candidate == row; }, -1.);
             out.rhoLayer = layerDensity(layer, window);
-            out.reach = reachChance(parameters, step->state, step->factors, layer, window, direction, geometry, propagator, row);
+            out.reach = reachChance(parameters, followCellsOf(iteration, mCells.view()), step->state, step->factors, layer, window, direction, geometry, propagator, row);
           }
           // The time box before the row: the road's, the outward rows kept
           // (inward), the walk's rows before it.
@@ -4335,18 +4338,21 @@ class CompleteAnatomy
           std::uint32_t windows = 0U;
           std::uint32_t seen = 0U;
           std::uint32_t refused = 0U;
-          if (!walk.steps.empty()) {
-            const auto& ending = walk.steps.back();
-            for (const auto& [layer, called] : ending.holes) {
-              crossed = crossed || called;
-            }
-            const auto current = ending.layer;
+          if (const auto ending = followLastSearch(walk); !ending.empty()) {
+            // The last search whole, past any dead sensor it went on over;
+            // the layer it ended on is its first step's: put back there.
+            const auto current = ending.front().layer;
             const auto* offsets = outward ? parameters.allOutLinkOffsets : parameters.allInLinkOffsets;
             links = offsets[current + 1U] - offsets[current];
-            windows = static_cast<std::uint32_t>(ending.targets.size());
-            seen = static_cast<std::uint32_t>(ending.candidates.size());
-            for (const auto& candidate : ending.candidates) {
-              refused += candidate.outcome == StepOutcome::kChi2 ? 1U : 0U;
+            for (const auto& step : ending) {
+              for (const auto& [layer, called] : step.holes) {
+                crossed = crossed || called == Crossing::kLive;
+              }
+              windows += static_cast<std::uint32_t>(step.targets.size());
+              seen += static_cast<std::uint32_t>(step.candidates.size());
+              for (const auto& candidate : step.candidates) {
+                refused += candidate.outcome == StepOutcome::kChi2 ? 1U : 0U;
+              }
             }
           }
           const bool dropped = walk.dropped != kNoRow;
@@ -4494,19 +4500,28 @@ class CompleteAnatomy
           }
           const auto rowOf = [](std::uint32_t row) { return row == kNoRow ? std::int64_t{-1} : static_cast<std::int64_t>(row); };
           const auto kindName = [&](std::uint32_t row) { return row == kNoRow ? "-" : kindOf(row, outward).first; };
-          // The step that took the last row: each
-          // layer it searched, in its order, with what it found -- r the
-          // row, h a hole (a sensor crossed without a row), m a miss (no
-          // sensor crossed: no hole) -- "/"-separated; "-" without one.
+          // The search that took the last row, past any dead sensor it
+          // went on over: each layer it searched, in its order, with what
+          // it found -- r the row, h a hole (a sensor crossed without a
+          // row), d dead sensors only crossed (no hole: the search went on
+          // from there), m a miss (no sensor crossed: no hole) --
+          // "/"-separated; "-" without one.
           std::string search = "-";
           if (walk.agrees && last != kNoRow) {
             const auto at = std::ranges::find(walk.steps, last, &Step::choice);
             if (at != walk.steps.end()) {
               search.clear();
-              for (const auto& target : at->targets) {
-                const auto hole = std::ranges::find(at->holes, target.layer, &std::pair<LayerID, bool>::first);
-                const char code = target.layer == mTruth->rows[last].layer ? 'r' : (hole == at->holes.end() ? '?' : (hole->second ? 'h' : 'm'));
-                search += std::format("{}{}{}", search.empty() ? "" : "/", static_cast<std::int32_t>(target.layer), code);
+              for (const auto& step : followSearchAround(walk.steps, static_cast<std::size_t>(at - walk.steps.begin()))) {
+                for (const auto& target : step.targets) {
+                  const auto hole = std::ranges::find(step.holes, target.layer, &std::pair<LayerID, Crossing>::first);
+                  char code = '?';
+                  if (step.choice == last && target.layer == mTruth->rows[last].layer) {
+                    code = 'r';
+                  } else if (hole != step.holes.end()) {
+                    code = hole->second == Crossing::kLive ? 'h' : (hole->second == Crossing::kDead ? 'd' : 'm');
+                  }
+                  search += std::format("{}{}{}", search.empty() ? "" : "/", static_cast<std::int32_t>(target.layer), code);
+                }
               }
             }
           }
@@ -4650,18 +4665,15 @@ class CompleteAnatomy
       if (!replay.outward.empty() && replay.outward.front().agrees && replay.outward.front().dropped != kNoRow && particle != kNoTrackParticle) {
         const auto& walk = replay.outward.front();
         const bool ownDropped = mTruth->rows[walk.dropped].carries(particle);
+        // What the last search saw near, past any dead sensor it went on
+        // over: 1 the particle's row, 2 only another's, 0 nothing. The
+        // particle's near row wins over another's.
         std::uint32_t near = 0U;
-        if (!walk.steps.empty()) {
-          for (const auto& candidate : walk.steps.back().candidates) {
+        for (const auto& step : followLastSearch(walk)) {
+          for (const auto& candidate : step.candidates) {
             if (candidate.outcome == StepOutcome::kChi2) {
-              near = std::max<std::uint32_t>(near, mTruth->rows[candidate.row].carries(particle) ? 1U : 2U);
+              near = mTruth->rows[candidate.row].carries(particle) ? 1U : (near == 0U ? 2U : near);
             }
-          }
-        }
-        // the particle's near row wins over another's
-        if (near == 2U) {
-          for (const auto& candidate : walk.steps.back().candidates) {
-            near = candidate.outcome == StepOutcome::kChi2 && mTruth->rows[candidate.row].carries(particle) ? 1U : near;
           }
         }
         ++unconfirmedDrops[ownDropped ? 0U : 1U][near];
@@ -4811,9 +4823,9 @@ class CompleteAnatomy
       double holeOwnChi2 = -1.;
       if (walk.end == FollowEnd::kHoles && tailFrom != 0U && !walk.steps[tailFrom - 1U].holes.empty()) {
         const auto& step = walk.steps[tailFrom - 1U];
-        const auto [layer, crossed] = step.holes.back();
+        const auto [layer, crossing] = step.holes.back();
         holeLayer = static_cast<std::int32_t>(layer);
-        holeCrossed = crossed ? 1 : 0;
+        holeCrossed = crossing == Crossing::kLive ? 1 : 0;
         if (const auto own = ownRowOn(particle, layer); own != kNoTrack) {
           const auto seen = std::ranges::find(step.candidates, own, &Candidate::row);
           holeOwn = seen == step.candidates.end() ? "unseen" : kStepOutcomeNames[static_cast<std::uint32_t>(seen->outcome)];
@@ -4901,7 +4913,7 @@ class CompleteAnatomy
         *mInactiveCsv << std::format("{},{},{},{},{},{:.4f},{},{:x},{:x},{},{},{},{},{},{},{},{},{},{},{},{:.3f},{},{},{},{:.3f},{},{:x},{:x},{:.3f},{:.3f},{},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.2f},{}\n", iteration.iteration, element, particle,
                                      found != mTruth->particles.end() ? static_cast<std::int32_t>(found->second.origin) : -1, found != mTruth->particles.end() ? found->second.pdg : 0, truePt(found),
                                      static_cast<std::int32_t>(layer), roadLayers, walkLayers, walk.kept, static_cast<std::int32_t>(walk.refit), walk.agrees ? 1 : 0, kFollowEndNames[static_cast<std::uint32_t>(walk.end)],
-                                     walk.steps.empty() ? -1 : static_cast<std::int32_t>(walk.steps.back().layer), tailSteps, holeLayer, holeCrossed, holeLayer >= 0 ? static_cast<std::int32_t>((hitLayers >> holeLayer) & 1U) : -1,
+                                     followEndLayer(walk), tailSteps, holeLayer, holeCrossed, holeLayer >= 0 ? static_cast<std::int32_t>((hitLayers >> holeLayer) & 1U) : -1,
                                      holeLayer >= 0 ? static_cast<std::int32_t>((rowLayers >> holeLayer) & 1U) : -1, holeOwn, holeOwnChi2, targeted ? 1 : 0, targetedInTail ? 1 : 0, outcome, chi2, taken, hitLayers, rowLayers,
                                      ownPhi, ownSecond, ownTime, ownCm[0], ownCm[1], ownCm[2], ownCm[3], ownCm[4], ownCm[5], ownRows.size());
       }
@@ -4931,6 +4943,9 @@ class CompleteAnatomy
     std::array<std::array<std::array<Cube, kLayers>, 2>, 2> calls{};
     // The ending calls: [direction][layer][crossed][hit][a row further along]
     std::array<std::array<Cube, kLayers>, 2> further{};
+    // The calls that found dead sensors only crossed, no hole: [direction][layer]
+    std::array<std::array<std::uint32_t, kLayers>, 2> deadCalls{};
+    const auto cells = followCellsOf(iteration, mCells.view());
     for (std::uint32_t element = 0; element < replayed.size(); ++element) {
       const auto& replay = replayed[element];
       if (replay.roadCount == 0U) {
@@ -4978,7 +4993,12 @@ class CompleteAnatomy
         for (std::uint32_t s = 0; s < walk.steps.size(); ++s) {
           const auto& holes = walk.steps[s].holes;
           for (std::uint32_t h = 0; h < holes.size(); ++h) {
-            const auto [layer, crossed] = holes[h];
+            const auto [layer, crossing] = holes[h];
+            if (crossing == Crossing::kDead) {
+              ++deadCalls[direction][layer];
+              continue; // neither crossed nor a miss; never the call that ends the walk
+            }
+            const bool crossed = crossing == Crossing::kLive;
             const bool ended = walk.end == FollowEnd::kHoles && s + 1U == walk.steps.size() && h + 1U == holes.size();
             ++calls[direction][ended ? 1U : 0U][layer][crossed ? 1U : 0U][(hitLayers >> layer) & 1U][(rowLayers >> layer) & 1U];
             if (ended) {
@@ -4986,7 +5006,7 @@ class CompleteAnatomy
               const auto& step = walk.steps[s];
               const auto target = std::ranges::find(step.targets, layer, &TargetSeen::layer);
               if (crossed && target != step.targets.end()) {
-                const double chance = reachChance(parameters, step.state, step.factors, layer, target->window, direction == 0U ? PropagationDirection::kForward : PropagationDirection::kBackward, geometry, propagator, element, 32);
+                const double chance = reachChance(parameters, cells, step.state, step.factors, layer, target->window, direction == 0U ? PropagationDirection::kForward : PropagationDirection::kBackward, geometry, propagator, element, 32);
                 const auto bin = binIndex(kChanceEdges, chance);
                 ++chances[direction][(hitLayers >> layer) & 1U][beyond ? 1U : 0U][std::min<std::uint32_t>(bin, kChanceEdges.size() - 1U)];
               }
@@ -5019,6 +5039,15 @@ class CompleteAnatomy
           }
           text += std::format(" L{} crossed {}/{}/{}/{} not {}/{}/{}/{};", layer, c[1][1][1], c[1][1][0], c[1][0][1], c[1][0][0], c[0][1][1], c[0][1][0], c[0][0][1], c[0][0][0]);
         }
+      }
+      std::string dead;
+      for (std::uint32_t layer = 0; layer < kLayers; ++layer) {
+        if (deadCalls[direction][layer] != 0U) {
+          dead += std::format(" L{} {};", layer, deadCalls[direction][layer]);
+        }
+      }
+      if (!dead.empty()) {
+        text += std::format("\n    {}, the calls that crossed dead sensors only (no hole, the search going on from there):{}", direction == 0U ? "outward" : "inward", dead);
       }
       text += std::format("\n    {}, the ending calls by a row further along (crossed: hit+further hit-further nohit+further nohit-further):", direction == 0U ? "outward" : "inward");
       for (std::uint32_t layer = 0; layer < kLayers; ++layer) {
@@ -6341,9 +6370,9 @@ class CompleteAnatomy
   /// The chance that \a state, with the covariance \a factors, crosses a
   /// live sensor of \a layer in \a direction: \a samples draws of the state,
   /// each carried to the sensors listed within \a window about its centre
-  /// (as `FollowStage::crossesSensor`); clipped away from 0 and 1 by half a
-  /// draw.
-  [[nodiscard]] double reachChance(const IterationParameters<Det>& parameters, const BoundTrackState& state, const CovarianceFactors& factors, LayerID layer, const CandidateWindow& window, PropagationDirection direction, const TrackingGeometry<Det>& geometry, const Propagator& propagator, std::uint32_t seed, std::int32_t samples = 64) const
+  /// (as `FollowStage::crossesSensor`), a dead one of \a cells (`followCellsOf`)
+  /// none; clipped away from 0 and 1 by half a draw.
+  [[nodiscard]] double reachChance(const IterationParameters<Det>& parameters, const SensorCellsView& cells, const BoundTrackState& state, const CovarianceFactors& factors, LayerID layer, const CandidateWindow& window, PropagationDirection direction, const TrackingGeometry<Det>& geometry, const Propagator& propagator, std::uint32_t seed, std::int32_t samples = 64) const
   {
     BoundTrackState mean = state;
     covarianceFromFactors(factors, mean.cov);
@@ -6375,7 +6404,11 @@ class CompleteAnatomy
       }
       const auto phiReach = window.phiHalfWidth;
       const auto secondReach = window.secondHalfWidth;
-      const bool hit = mCells.view().anySensor(layer, window.phiCentre, phiReach, window.secondCentre, secondReach, [&](std::uint32_t id) {
+      const bool hit = cells.anySensor(layer, window.phiCentre, phiReach, window.secondCentre, secondReach, [&](std::uint32_t id) {
+        // A dead sensor is no hit: the follow steps over it (`Crossing::kDead`).
+        if (cells.dead != nullptr && cells.dead[id] != 0U) {
+          return false;
+        }
         // The sensor's plane; on a curved one, the tangent plane at the stage's nominal layer crossing.
         const TrackingSurface plane = geometry.planeAt(static_cast<SensorID>(id), crossing);
         BoundTrackState at = sample;
@@ -6587,7 +6620,7 @@ class CompleteAnatomy
         const auto& window = target->window;
         const double rhoLocal = windowRho(parameters, step, layer, window, gate, taken.valid ? taken.sqrtDet : 0., direction, frame, geometry, material, propagator, [&](std::uint32_t row) { return mTruth->rows[row].carries(particle); }, std::numeric_limits<double>::quiet_NaN());
         const double rhoLayer = std::max(layerDensity(layer, window), 1e-12);
-        const double p = reachChance(parameters, step.state, step.factors, layer, window, direction, geometry, propagator, step.choice);
+        const double p = reachChance(parameters, followCellsOf(iteration, mCells.view()), step.state, step.factors, layer, window, direction, geometry, propagator, step.choice);
         tally.reachSum += p;
         ++tally.reach[p < 0.25 ? 0U : (p < 0.5 ? 1U : (p < 0.9 ? 2U : 3U))];
         const double odds = std::log(p / (1. - p));

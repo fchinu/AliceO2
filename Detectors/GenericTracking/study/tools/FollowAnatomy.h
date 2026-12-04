@@ -69,6 +69,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -294,7 +295,14 @@ class FollowAnatomy
       std::int32_t firstWrong = -1;
       auto firstClass = StepClass::kOwn;
       std::uint32_t k = 0U;
-      for (const auto& step : walks[direction]->steps) {
+      const auto& steps = walks[direction]->steps;
+      for (std::size_t at = 0; at < steps.size();) {
+        // One search: the step from a row and the dead steps it went on with
+        // (`followSearchAround`), one step here; the row it took and the
+        // lookahead's ranking are its last part's.
+        const auto search = followSearchAround(steps, at);
+        at += search.size();
+        const auto& step = search.back();
         std::int32_t takenLayer = -1;
         bool takenOwn = false;
         std::uint32_t passing = 0U;
@@ -305,7 +313,7 @@ class FollowAnatomy
           takenLayer = truthRows[step.choice].layer;
           takenOwn = owns(step.choice);
           // The rows an update was made for, their chi2 (infinity where it failed).
-          for (const auto& candidate : step.candidates) {
+          for (const auto& candidate : search | std::views::transform(&FollowStep::candidates) | std::views::join) {
             if (std::cmp_not_equal(candidate.layer, takenLayer) || candidate.outcome == StepOutcome::kUsed || candidate.outcome == StepOutcome::kOutsideWindow || candidate.outcome == StepOutcome::kHole) {
               continue;
             }
@@ -317,7 +325,7 @@ class FollowAnatomy
             }
           }
           if (!takenOwn) {
-            stepClass = classify(step, takenLayer, ownChi2, outward, reached, *context.used, *context.parameters, context.particle);
+            stepClass = classify(search, takenLayer, ownChi2, outward, reached, *context.used, *context.parameters, context.particle);
             if (firstWrong < 0) {
               firstWrong = static_cast<std::int32_t>(k);
               firstClass = stepClass;
@@ -332,7 +340,7 @@ class FollowAnatomy
             return row == ClusterList<kMaxClusters>::kNoCluster || ranked == step.lookaheads.end() ? -1 : (ranked->next != ClusterList<kMaxClusters>::kNoCluster ? 1 : 0);
           };
           mOut << std::format("S {} {} {} {} {} {} {:.4f} {} {} {:.4f} {} {} {} {}\n", context.iteration, context.track, direction, k, takenLayer, step.choice == ClusterList<kMaxClusters>::kNoCluster ? 0 : 1, static_cast<double>(step.choiceChi2), takenOwn ? 1 : 0, passing, static_cast<double>(ownChi2), kClassNames[static_cast<std::uint32_t>(stepClass)], step.lookaheads.size(), confirmedOf(step.choice), confirmedOf(ownRow));
-          writePredictions(context, step, direction, k);
+          writePredictions(context, search, direction, k);
         }
         ++k;
       }
@@ -353,38 +361,56 @@ class FollowAnatomy
   }
 
   /// The `Q` lines of step \a k: per layer it targeted, the particle's row
-  /// there predicted from the step's own state (`predict`), the best by chi2.
-  void writePredictions(const Context& context, const FollowStep& step, std::uint32_t directionIndex, std::uint32_t k)
+  /// there predicted from the state the target was searched from -- the
+  /// search's step from a row, or past a dead sensor that dead step's
+  /// (`FollowStep::dead`) -- (`predict`), the best by chi2.
+  void writePredictions(const Context& context, std::span<const FollowStep> search, std::uint32_t directionIndex, std::uint32_t k)
   {
     const auto direction = directionIndex == 0U ? PropagationDirection::kForward : PropagationDirection::kBackward;
-    for (const auto& [target, window] : step.targets) {
-      std::array<Scalar, 7> best{};
-      std::uint32_t bestRow = ClusterList<kMaxClusters>::kNoCluster;
-      for (const auto row : mRowsOf[context.particle]) {
-        if (mTruth->rows[row].layer != target) {
-          continue;
-        }
-        const auto prediction = predict(context, step.state, step.factors, row, direction);
-        if (bestRow == ClusterList<kMaxClusters>::kNoCluster || prediction[0] < best[0]) {
-          best = prediction;
-          bestRow = row;
-        }
+    for (const auto& part : search) {
+      for (const auto& seen : part.targets) {
+        writePrediction(context, part, seen.layer, direction, directionIndex, k);
       }
-      if (bestRow == ClusterList<kMaxClusters>::kNoCluster) {
-        continue;
-      }
-      mOut << std::format("Q {} {} {} {} {} {} {:.4g} {:.4g} {:.4g} {:.4g} {:.4g} {:.4g} {:.4g}\n", context.iteration, context.track, directionIndex, k, static_cast<std::int32_t>(target), (*context.used)[bestRow] == kFree ? 1 : 0, static_cast<double>(best[0]), static_cast<double>(best[1]), static_cast<double>(best[2]), static_cast<double>(best[3]), static_cast<double>(best[4]), static_cast<double>(best[5]), static_cast<double>(best[6]));
     }
   }
 
-  /// The class of a step that took a row not of the particle (`StepClass`).
-  [[nodiscard]] StepClass classify(const FollowStep& step, std::int32_t takenLayer, Scalar ownChi2, bool outward, Scalar reached, const std::vector<std::uint8_t>& used, const IterationParameters<Det>& parameters, std::uint64_t particle) const
+  /// The `Q` line of \a target, searched from \a part's state.
+  void writePrediction(const Context& context, const FollowStep& part, LayerID target, PropagationDirection direction, std::uint32_t directionIndex, std::uint32_t k)
+  {
+    std::array<Scalar, 7> best{};
+    std::uint32_t bestRow = ClusterList<kMaxClusters>::kNoCluster;
+    for (const auto row : mRowsOf[context.particle]) {
+      if (mTruth->rows[row].layer != target) {
+        continue;
+      }
+      const auto prediction = predict(context, part.state, part.factors, row, direction);
+      if (bestRow == ClusterList<kMaxClusters>::kNoCluster || prediction[0] < best[0]) {
+        best = prediction;
+        bestRow = row;
+      }
+    }
+    if (bestRow == ClusterList<kMaxClusters>::kNoCluster) {
+      return;
+    }
+    mOut << std::format("Q {} {} {} {} {} {} {:.4g} {:.4g} {:.4g} {:.4g} {:.4g} {:.4g} {:.4g}\n", context.iteration, context.track, directionIndex, k, static_cast<std::int32_t>(target), (*context.used)[bestRow] == kFree ? 1 : 0, static_cast<double>(best[0]), static_cast<double>(best[1]), static_cast<double>(best[2]), static_cast<double>(best[3]), static_cast<double>(best[4]), static_cast<double>(best[5]), static_cast<double>(best[6]));
+  }
+
+  /// The class of a search (`followSearchAround`) that took a row not of the
+  /// particle (`StepClass`).
+  [[nodiscard]] StepClass classify(std::span<const FollowStep> search, std::int32_t takenLayer, Scalar ownChi2, bool outward, Scalar reached, const std::vector<std::uint8_t>& used, const IterationParameters<Det>& parameters, std::uint64_t particle) const
   {
     if (!(ownChi2 < 0.F)) {
       return ownChi2 <= parameters.clusterChi2Max ? StepClass::kSwap : StepClass::kRefused;
     }
-    // The targets searched up to the taken one, in their order.
-    const auto upTo = std::ranges::find(step.targets, static_cast<LayerID>(takenLayer), &FollowTarget::layer);
+    // The targets searched up to the taken one, in their order, past any
+    // dead sensor the search went on over.
+    std::vector<LayerID> targets;
+    for (const auto& part : search) {
+      for (const auto& seen : part.targets) {
+        targets.push_back(seen.layer);
+      }
+    }
+    const auto upTo = std::ranges::find(targets, static_cast<LayerID>(takenLayer));
     bool ownFreeOnTaken = false;
     bool ownHeldOnTaken = false;
     bool ownFreeNearer = false;
@@ -398,7 +424,7 @@ class FollowAnatomy
       ownFreeBeyond = ownFreeBeyond || free;
       if (std::cmp_equal(layer, takenLayer)) {
         (free ? ownFreeOnTaken : ownHeldOnTaken) = true;
-      } else if (free && std::ranges::find(step.targets.begin(), upTo, layer, &FollowTarget::layer) != upTo) {
+      } else if (free && std::find(targets.begin(), upTo, layer) != upTo) {
         ownFreeNearer = true;
       }
     }
