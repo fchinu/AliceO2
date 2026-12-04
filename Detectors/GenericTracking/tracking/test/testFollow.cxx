@@ -38,6 +38,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <span>
 #include <utility>
@@ -135,13 +136,19 @@ IterationParameters<toybarrel8::Det> followParameters(std::int32_t holes = 0, bo
 }
 
 /// Track \a track of \a tracks followed (`FollowStage`), inward too with \a inward; serially, or on \a threads in chunks of
-/// \a chunkSize.
+/// \a chunkSize. \a dead, where given, the dead-sensor mask
+/// (`SensorCellsView::dead`); else every sensor live.
 template <bool BeamLine = false>
-ToyProposal followTrack(const toybarrel8::Fixture& fixture, const ToyTracks& tracks, const std::vector<std::uint8_t>& used, const IterationParameters<toybarrel8::Det>& parameters, bool inward = true, std::int32_t threads = 0, std::uint32_t chunkSize = 1U)
+ToyProposal followTrack(const toybarrel8::Fixture& fixture, const ToyTracks& tracks, const std::vector<std::uint8_t>& used, const IterationParameters<toybarrel8::Det>& parameters, bool inward = true, std::int32_t threads = 0, std::uint32_t chunkSize = 1U, std::span<const std::uint8_t> dead = {})
 {
+  auto cells = toyCells().view();
+  if (!dead.empty()) {
+    BOOST_REQUIRE(dead.size() == static_cast<std::size_t>(toybarrel8::Det::nSensors));
+    cells.dead = dead.data();
+  }
   const auto widths = widthBounds(fixture);
   std::vector<ToyProposal> proposals(tracks.size());
-  const FollowStage<toybarrel8::Det, BeamLine> stage{&parameters, fixture.frame.get(), &toybarrel8::trackingGeometry(), Propagator{}, tracks.view(), used.data(), widths.data(), toyCells().view(), proposals.data(), inward, 0U};
+  const FollowStage<toybarrel8::Det, BeamLine> stage{&parameters, fixture.frame.get(), &toybarrel8::trackingGeometry(), Propagator{}, tracks.view(), used.data(), widths.data(), cells, proposals.data(), inward, 0U};
   if (threads == 0) {
     for (std::uint32_t track = 0; track < tracks.size(); ++track) {
       stage(track);
@@ -549,6 +556,305 @@ BOOST_AUTO_TEST_CASE(AHoleEndsTheDirectionPastItsBudget)
     BOOST_TEST(proposal.outwardCount == 0U);
     BOOST_TEST(proposal.inwardCount == 0U);
   }
+}
+
+/// A dead layer: layer 5's row taken, a track on layers 0-4 crosses layer
+/// 5's sensor without a row. Live, that is a hole and the direction ends
+/// there. With layer 5's sensors dead it is a step without a measurement:
+/// no hole, the walk is carried onto the dead sensor, goes on over its
+/// links and takes rows 6 and 7. In the barrel, without material, a gap's
+/// targets from layer 4's state would reach them all the same: what the
+/// step adds there is its material; on discs, whose skips have no link, it
+/// is the only way past.
+BOOST_AUTO_TEST_CASE(ADeadLayerIsNoHoleAndTheRowsBeyondItAreTaken)
+{
+  using namespace toybarrel8;
+  const auto hits = sensorHelixHits(0.42, 0.025, 1.8);
+  const Fixture fixture{hits};
+  const auto pool = std::make_shared<BoundedMemoryResource>();
+  const auto tracks = fittedTrack(fixture, 0U, 4U, pool);
+  std::vector<std::uint8_t> used(fixture.frame->size(), kFree);
+  used[fixture.row(5U)] = kExclusive;
+  BOOST_TEST(followTrack(fixture, tracks, used, followParameters(), false).outwardCount == 0U);
+
+  std::vector<std::uint8_t> dead(static_cast<std::size_t>(Det::nSensors), 0U);
+  for (SensorID sensor = firstSensorOfLayer<Det>(5U); sensor < firstSensorOfLayer<Det>(6U); ++sensor) {
+    dead[sensor] = 1U;
+  }
+  const auto proposal = followTrack(fixture, tracks, used, followParameters(), false, 0, 1U, dead);
+  BOOST_TEST(proposal.outwardCount == 2U);
+  BOOST_TEST(proposal.outward[0] == fixture.row(6U));
+  BOOST_TEST(proposal.outward[1] == fixture.row(7U));
+}
+
+namespace
+{
+/// The mixed toy (`detectors::ToyBarrel4Disc8`) for a follow over its discs:
+/// its sensors with the link material without any (`noMaterial`), a helix's
+/// hits on its sensors, one timeframe of them and a track on some.
+namespace mixedtoy
+{
+using Det = detectors::ToyBarrel4Disc8;
+constexpr std::uint32_t kMaxClusters = maxChainLayers<Det>;
+using Tracks = BoundedColumns<TrackOf<kMaxClusters>::template RecordT>;
+using Proposal = FollowProposal<kMaxClusters>;
+
+const TrackingGeometry<Det>& trackingGeometry()
+{
+  static const auto detector = toyGeometry<Det>();
+  // On the heap: its material tables are too large for the stack.
+  static const auto tracking = [] {
+    auto made = std::make_unique<TrackingGeometry<Det>>(detector);
+    made->material() = noMaterial<Det>();
+    return made;
+  }();
+  return *tracking;
+}
+
+const SensorCells<Det>& cells()
+{
+  static const SensorCells<Det> sensorCells(trackingGeometry());
+  return sensorCells;
+}
+
+struct Hit {
+  test::FramePoint point;
+  SensorID surface = kInvalidSensorID;
+  Scalar loc0 = 0.F;
+  Scalar loc1 = 0.F;
+};
+
+/// A helix from the origin at 2 T on each of \a layers, in their order: the
+/// first sensor whose plane it meets inside its bounds (as
+/// `toybarrel8::sensorHelixHits`), near the layer's radius on the barrel
+/// and its z on a disc.
+std::vector<Hit> helixHits(double phi0, double slope, double ptGeV, std::initializer_list<LayerID> layers)
+{
+  const auto& tracking = trackingGeometry();
+  const double curvature = 1. / curvatureRadius(ptGeV, 20.);
+  const auto at = [&](double arc, double position[3]) {
+    const double direction = phi0 + (curvature * arc);
+    position[0] = (std::sin(direction) - std::sin(phi0)) / curvature;
+    position[1] = (std::cos(phi0) - std::cos(direction)) / curvature;
+    position[2] = slope * arc;
+  };
+  std::vector<Hit> hits;
+  for (const LayerID layer : layers) {
+    const double crossing = Detector<Det>::isBarrelLayer(layer) ? 2. * std::asin(0.5 * curvature * layerDistance<Det>(layer)) / curvature : discZ<Det>(layer) / slope;
+    const auto before = hits.size();
+    const SensorID end = firstSensorOfLayer<Det>(static_cast<LayerID>(layer + 1U));
+    for (SensorID sensor = firstSensorOfLayer<Det>(layer); sensor < end && hits.size() == before; ++sensor) {
+      const auto& surface = tracking.surface(sensor);
+      const auto height = [&](double arc) {
+        double position[3]{};
+        at(arc, position);
+        double local[3];
+        surfaceToLocal(surface, position, local);
+        return local[2];
+      };
+      double low = 0.8 * crossing;
+      double high = 1.3 * crossing;
+      if ((height(low) < 0.) == (height(high) < 0.)) {
+        continue;
+      }
+      for (std::int32_t i = 0; i < 100; ++i) {
+        const double middle = 0.5 * (low + high);
+        ((height(middle) < 0.) == (height(low) < 0.) ? low : high) = middle;
+      }
+      double position[3]{};
+      at(0.5 * (low + high), position);
+      const Scalar global[3]{static_cast<Scalar>(position[0]), static_cast<Scalar>(position[1]), static_cast<Scalar>(position[2])};
+      Scalar local[3]{};
+      surfaceToLocal(surface, global, local);
+      if (!surface.bounds.isInside(local[0], local[1])) {
+        continue;
+      }
+      hits.push_back({
+        .point =
+          {
+            .layer = layer,
+            .x = global[0],
+            .y = global[1],
+            .z = global[2],
+            .r = static_cast<Scalar>(std::hypot(position[0], position[1])),
+            .phi = static_cast<Scalar>(to02PiOf(std::atan2(position[1], position[0]))),
+          },
+        .surface = sensor,
+        .loc0 = local[0],
+        .loc1 = local[1],
+      });
+    }
+    BOOST_REQUIRE_MESSAGE(hits.size() == before + 1U, "the helix meets no sensor of layer " << static_cast<std::int32_t>(layer));
+  }
+  return hits;
+}
+
+/// One timeframe of \a hits, a measurement each, at one time: its cluster
+/// index its hit's.
+struct Fixture {
+  explicit Fixture(const std::vector<Hit>& hits)
+    : geometry(test::cappedGrid<Det>(20., test::toyGridParameters(), test::toyWindows(), VertexConstraint{.z = 0., .sigmaZ = 0.02, .sigmaTransverse = 0.001}, 16, 8)),
+      offsets(static_cast<std::size_t>(geometry.bucketCount()) + 1U),
+      frame(test::frameOf(
+        geometry, static_cast<std::uint32_t>(hits.size()), [&](std::size_t i) { return hits[i].point; }, [](std::size_t /*i*/) { return test::toyTimeBox(test::kToyTrackTimeNS); },
+        [](std::size_t /*i*/) { return test::PointVariances{.z = 2.e-6F, .r = 2.e-6F, .rPhi = 2.e-6F}; }, columns, offsets,
+        [&](std::size_t i, std::uint32_t row) {
+          columns.surface[row] = hits[i].surface;
+          columns.loc0[row] = hits[i].loc0;
+          columns.loc1[row] = hits[i].loc1;
+          columns.varLoc0[row] = 2.e-6F;
+          columns.varLoc1[row] = 2.e-6F;
+        }))
+  {
+  }
+
+  /// The row of hit \a logical.
+  [[nodiscard]] std::uint32_t row(std::size_t logical) const { return static_cast<std::uint32_t>(std::ranges::find(columns.clusterIndex, static_cast<std::uint32_t>(logical)) - columns.clusterIndex.begin()); }
+
+  GridGeometry<Det> geometry;
+  std::vector<std::uint32_t> offsets;
+  MeasurementStore columns;
+  std::unique_ptr<TimeFrame<Det>> frame;
+};
+
+/// The fit of \a fixture's hits \a logical, in their order, into \a rows.
+auto fitOf(const Fixture& fixture, std::initializer_list<std::size_t> logical, ClusterList<kMaxClusters>& rows)
+{
+  std::ranges::fill(rows.index, ClusterList<kMaxClusters>::kNoCluster);
+  std::uint32_t count = 0U;
+  for (const auto hit : logical) {
+    rows.index[count++] = fixture.row(hit);
+  }
+  return fitMeasurements(Propagator{}, trackingGeometry(), UniformMaterial{}, RowChain<Det>{.frame = fixture.frame.get(), .rows = rows.index}, static_cast<std::int32_t>(count));
+}
+
+/// The track of \a fixture's hits \a logical, innermost first, fitted.
+Tracks fittedTrack(const Fixture& fixture, std::initializer_list<std::size_t> logical, const std::shared_ptr<BoundedMemoryResource>& pool)
+{
+  ClusterList<kMaxClusters> rows;
+  const auto fit = fitOf(fixture, logical, rows);
+  BOOST_REQUIRE(fit.status == PropagationStatus::kOk);
+  Tracks tracks;
+  tracks.setMemoryResource(pool.get());
+  tracks.resize(1U);
+  auto view = tracks.view();
+  view.state[0] = fit.state;
+  view.outwardState[0] = fit.outwardState;
+  view.chi2[0] = fit.chi2;
+  view.ndf[0] = fit.ndf;
+  view.status[0] = fit.status;
+  view.clusters[0] = rows;
+  view.count[0] = static_cast<std::uint8_t>(logical.size());
+  view.iteration[0] = 0U;
+  view.addedOutward[0] = 0U;
+  view.addedInward[0] = 0U;
+  return tracks;
+}
+} // namespace mixedtoy
+} // namespace
+
+/// A dead disc takes no step: a track on barrel layer 0 and discs 8 and 9
+/// crosses disc 10, whose sensors are dead, and has a row on disc 11.
+/// 9 -> 11 is no link and the composed step is the barrel's only, so the
+/// refit of the rows a step onto disc 10 would give -- on to row 11 over
+/// disc 10's links -- fails (`kNoMaterial`). The dead disc is passed as a
+/// gap: disc 11, beyond it, is no link from disc 9 and makes no window. The
+/// walk searches what the walk with disc 10 live, a hole there and one hole
+/// allowed, does -- the same targets -- and takes no row.
+BOOST_AUTO_TEST_CASE(ADeadDiscTakesNoStepAndNoRowPastIt)
+{
+  using Mixed = mixedtoy::Det;
+  constexpr LayerID kDead = 10U;
+  static_assert(!Detector<Mixed>::isBarrelLayer(kDead));
+  static_assert(linkOf<Mixed>(9U, 11U) == kNoLink && linkOf<Mixed>(11U, 9U) == kNoLink);
+  static_assert(linkOf<Mixed>(9U, kDead) != kNoLink && linkOf<Mixed>(kDead, 11U) != kNoLink);
+  struct Seen {
+    std::vector<std::pair<LayerID, bool>> holes;
+    std::vector<LayerID> targets;
+  };
+  struct Observer : follow::NoObserver {
+    Seen* seen = nullptr;
+    mutable bool outward = false;
+    void begin(PropagationDirection direction) const { outward = direction == PropagationDirection::kForward; }
+    void target(LayerID layer, const CandidateWindow& /*window*/) const
+    {
+      if (outward) {
+        seen->targets.push_back(layer);
+      }
+    }
+    void hole(LayerID layer, bool crossed) const
+    {
+      if (outward) {
+        seen->holes.emplace_back(layer, crossed);
+      }
+    }
+  };
+  // Hits 0-3: layer 0 and discs 8, 9 and 11.
+  const auto hits = mixedtoy::helixHits(0.6, 2.2, 1.8, {0U, 8U, 9U, 11U});
+  const mixedtoy::Fixture fixture{hits};
+  ClusterList<mixedtoy::kMaxClusters> pastTheDisc;
+  BOOST_TEST((mixedtoy::fitOf(fixture, {0U, 1U, 2U, 3U}, pastTheDisc).status == PropagationStatus::kNoMaterial));
+
+  const auto pool = std::make_shared<BoundedMemoryResource>();
+  const auto tracks = mixedtoy::fittedTrack(fixture, {0U, 1U, 2U}, pool);
+  const std::vector<std::uint8_t> used(fixture.frame->size(), kFree);
+  const auto widths = frameBounds(*fixture.frame).widthPS;
+  const auto view = tracks.view();
+  const auto observe = [&](const std::vector<std::uint8_t>& dead, std::int32_t holes) {
+    auto settings = test::toyIteration(test::toyWindows());
+    settings.follow = true;
+    settings.followHoles = holes;
+    const auto parameters = iterationParameters<Mixed>(settings, VertexConstraint{}, noMaterial<Mixed>());
+    auto sensorCells = mixedtoy::cells().view();
+    sensorCells.dead = dead.data();
+    std::vector<mixedtoy::Proposal> proposals(1U);
+    const FollowStage<Mixed> stage{&parameters, fixture.frame.get(), &mixedtoy::trackingGeometry(), Propagator{}, view, used.data(), widths.data(), sensorCells, proposals.data(), false, 0U};
+    Seen seen;
+    stage.follow(view.state[0], view.outwardState[0], view.clusters[0], view.count[0], proposals[0], Observer{{}, &seen});
+    return std::pair{seen, proposals[0]};
+  };
+
+  std::vector<std::uint8_t> dead(static_cast<std::size_t>(Mixed::nSensors), 0U);
+  const auto [live, liveProposal] = observe(dead, 1);
+  for (SensorID sensor = firstSensorOfLayer<Mixed>(kDead); sensor < firstSensorOfLayer<Mixed>(static_cast<LayerID>(kDead + 1U)); ++sensor) {
+    dead[sensor] = 1U;
+  }
+  const auto [past, pastProposal] = observe(dead, 0);
+
+  BOOST_REQUIRE(!live.holes.empty());
+  BOOST_TEST(live.holes[0].first == kDead);
+  BOOST_TEST(live.holes[0].second);
+  BOOST_REQUIRE(!past.holes.empty());
+  BOOST_TEST(past.holes[0].first == kDead);
+  BOOST_TEST(!past.holes[0].second);
+  BOOST_TEST(past.targets == live.targets, boost::test_tools::per_element());
+  BOOST_TEST((std::ranges::find(past.targets, LayerID{11U}) == past.targets.end()));
+  BOOST_TEST(pastProposal.outwardCount == 0U);
+  BOOST_TEST(pastProposal.outwardCount == liveProposal.outwardCount);
+  BOOST_TEST(pastProposal.inwardCount == liveProposal.inwardCount);
+}
+
+/// A dead layer with no row past it: a track on layers 0-4, rows 5, 6 and
+/// 7 taken and layer 5's sensors dead. The walk steps onto layer 5's dead
+/// sensor, crosses layer 6's without a row -- a hole past the budget -- and
+/// is put back where it came from: the direction takes no row.
+BOOST_AUTO_TEST_CASE(ADeadLayerWithNothingPastItTakesNoRow)
+{
+  using namespace toybarrel8;
+  const auto hits = sensorHelixHits(0.42, 0.025, 1.8);
+  const Fixture fixture{hits};
+  const auto pool = std::make_shared<BoundedMemoryResource>();
+  const auto tracks = fittedTrack(fixture, 0U, 4U, pool);
+  std::vector<std::uint8_t> used(fixture.frame->size(), kFree);
+  for (const std::uint32_t layer : {5U, 6U, 7U}) {
+    used[fixture.row(layer)] = kExclusive;
+  }
+  std::vector<std::uint8_t> dead(static_cast<std::size_t>(Det::nSensors), 0U);
+  for (SensorID sensor = firstSensorOfLayer<Det>(5U); sensor < firstSensorOfLayer<Det>(6U); ++sensor) {
+    dead[sensor] = 1U;
+  }
+  const auto proposal = followTrack(fixture, tracks, used, followParameters(), false, 0, 1U, dead);
+  BOOST_TEST(proposal.outwardCount == 0U);
 }
 
 /// The unconfirmed drop: row 6 taken, the follow takes row 5,

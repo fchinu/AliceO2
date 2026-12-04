@@ -529,6 +529,10 @@ class Tracker
     /// With the follow, the used mask as the follow read it, before its
     /// rows and the length cut; empty without.
     std::span<const std::uint8_t> followUsed;
+    /// With the follow, the dead-sensor mask it read (`setDeadSensors`,
+    /// `deadMask`), for a replay's `SensorCellsView::dead`; null without
+    /// the follow.
+    const std::uint8_t* followDead = nullptr;
     /// With the follow, each selected record's track as the follow and its
     /// refit left it, before the length cut and the pT floor after the follow
     /// drop any (one per selected record, in its order): its rows, their
@@ -910,6 +914,7 @@ class Tracker
                                   .followStart = started ? std::span<const BoundTrackState>{mFollowStart} : std::span<const BoundTrackState>{},
                                   .followStartCount = started ? std::span<const std::uint8_t>{mFollowStartCount} : std::span<const std::uint8_t>{},
                                   .followUsed = started ? std::span<const std::uint8_t>{mFollowUsed} : std::span<const std::uint8_t>{},
+                                  .followDead = started ? deadMask().data() : nullptr,
                                   .followEndClusters = started && followed ? std::span<const ClusterList<kMaxClusters>>{mFollowEndClusters} : std::span<const ClusterList<kMaxClusters>>{},
                                   .followEndCount = started && followed ? std::span<const std::uint8_t>{mFollowEndCount} : std::span<const std::uint8_t>{},
                                   .followEndState = started && followed ? std::span<const BoundTrackState>{mFollowEndState} : std::span<const BoundTrackState>{},

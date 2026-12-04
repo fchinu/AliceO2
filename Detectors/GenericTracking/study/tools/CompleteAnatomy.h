@@ -3580,13 +3580,25 @@ class CompleteAnatomy
     void tail() const { replay->tailFrom = static_cast<std::uint32_t>(replay->steps.size()); }
     void end(FollowEnd why) const { replay->end = why; }
   };
-  /// The iteration's follow stage, with the same dispatch for both replays.
+  /// The sensor cells as \a iteration's follow read them: its dead sensors.
+  template <typename Observation>
+  [[nodiscard]] SensorCellsView cellsOf(const Observation& iteration) const
+  {
+    auto cells = mCells.view();
+    if (iteration.followDead != nullptr) {
+      cells.dead = iteration.followDead;
+    }
+    return cells;
+  }
+
+  /// The iteration's follow stage, with the same dispatch for both replays:
+  /// past a dead layer as the follow went (`cellsOf`).
   template <typename Observation, typename Body>
   void withFollowStage(const Observation& iteration, const IterationParameters<Det>& parameters, const TimeFrame<Det>& frame, const TrackingGeometry<Det>& geometry, const Propagator& propagator, const std::uint8_t* used, std::uint32_t first, const Body& body)
   {
     withBools(
       [&]<bool BeamLine, bool Shape>(std::bool_constant<BeamLine>, std::bool_constant<Shape>) {
-        const FollowStage<Det, BeamLine, Shape> stage{&parameters, &frame, &geometry, propagator, iteration.tracks->view(), used, mMaxWidthPS.data(), mCells.view(), nullptr, parameters.sharedInnermost == 0U, first};
+        const FollowStage<Det, BeamLine, Shape> stage{&parameters, &frame, &geometry, propagator, iteration.tracks->view(), used, mMaxWidthPS.data(), cellsOf(iteration), nullptr, parameters.sharedInnermost == 0U, first};
         body(stage);
       },
       parameters.beamConstraint, parameters.shapeTest);
