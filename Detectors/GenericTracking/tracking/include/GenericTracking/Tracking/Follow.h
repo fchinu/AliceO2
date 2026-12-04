@@ -65,6 +65,12 @@
 namespace o2::gtrk
 {
 
+/// A hole test's verdict (`FollowStage::crossesSensor`): no sensor
+/// crossed, a live one crossed, or dead sensors only.
+enum class Crossing : std::uint8_t { kNone,
+                                     kLive,
+                                     kDead };
+
 /// Rows a track's follow would add in each direction. Outward rows are in
 /// increasing road order; inward rows are in the order they are found,
 /// outermost to innermost, and are reversed only when the combined RowChain
@@ -1042,7 +1048,28 @@ class FollowStage : private follow::RateInputs<Rate>
   /// sensor's edge to tell (the branch then `uncertain`), adds the targets
   /// beyond it. With \a Rate, a search that sets \a refused (rows in the
   /// gate, all refused on their rate) on an active layer ends the step there.
-  /// Whether a search found a row.
+  /// One crossed in dead sensors only -- certainly inside one,
+  /// no live one certainly crossed (`crossesSensor`) -- is no hole. On a barrel
+  /// layer it is a step without a measurement: \a branch is carried onto
+  /// the dead sensor, its material applied and no row taken, and the walk
+  /// goes on over that layer's own links from the new state, the targets
+  /// still listed dropped; each such step moves at least one layer. Where no
+  /// row is found past it, \a branch is put back as it came. Whether a
+  /// search found a row.
+  ///
+  /// On a disc a dead crossing takes no step: it is passed as a gap is. A
+  /// step would pair the rows on both sides of the dead disc, and where they
+  /// are no link the refit fails (`PropagationStatus::kNoMaterial`), as
+  /// `LinkMaterial::composedStep` composes barrel layers only. A gap's
+  /// targets beyond it pair no such rows: one the branch's layer has no
+  /// material to -- across discs, no link -- makes no window
+  /// (`targetWindow`).
+  ///
+  /// A gap left open: the dead layer's links need not cover the current
+  /// layer's. Inward on the ITS, from layer 5 with layer 4 dead the walk goes
+  /// on over layer 4's inward links, to layer 3 only, never to 2, 1 or 0,
+  /// which layer 5's own reach. It matters only with a live hole right past
+  /// the dead layer and `followHoles` >= 1 (0 by default).
   template <typename Observer, typename Search>
   [[nodiscard]] GPUhdi() GPUAlwaysInline() bool overTargets(Branch& branch, const TimeEstPS& box, PropagationDirection direction, const follow::Target* targets, std::uint32_t nTargets, const Observer& observe, const Search& search) const
   {
@@ -1056,6 +1083,11 @@ class FollowStage : private follow::RateInputs<Rate>
       list[n] = targets[n];
     }
     std::uint32_t misses = 0U;
+    // The branch before its first step onto a dead sensor, put back where
+    // no row is found past it: the walk's end stays where its last row is.
+    BoundParameters before;
+    CovarianceFactors beforeFactors;
+    std::uint32_t deadSteps = 0U;
     for (std::uint32_t t = 0; t < n; ++t) {
       const follow::Target target = list[t];
       CandidateWindow window;
@@ -1081,13 +1113,38 @@ class FollowStage : private follow::RateInputs<Rate>
         }
       }
       bool certain = false;
-      const bool crossed = crossesSensor(branch.state, branch.factors, target, reach, traversed, direction, certain);
+      SensorID deadSensor = kInvalidSensorID;
+      const Crossing crossing = crossesSensor(branch.state, branch.factors, target, reach, traversed, direction, certain, deadSensor);
+      const bool crossed = crossing == Crossing::kLive;
       observe.hole(target.layer, crossed);
       branch.crossed = branch.crossed || crossed;
       if (crossed && certain && ++branch.holes > mParameters->followHoles) {
+        if (deadSteps != 0U) {
+          branch.state = before;
+          branch.factors = beforeFactors;
+        }
         return false;
       }
       branch.uncertain = branch.uncertain || (crossed && !certain);
+      if (crossing == Crossing::kDead && Detector<Det>::isBarrelLayer(target.layer) && deadSteps < static_cast<std::uint32_t>(Detector<Det>::nLayers)) {
+        // The step onto the dead sensor, without a measurement; one the
+        // state cannot be carried to is taken as a gap, below.
+        Scalar point[3]{};
+        follow::crossingPoint(*mParameters, target.layer, target.prediction, point);
+        BoundParameters at;
+        CovarianceFactors atFactors;
+        if (follow::transportCandidate(mPropagator, *mGeometry, detail::LinkSteps{}, mGeometry->planeAt(deadSensor, point), direction, branch.state, branch.factors, at, atFactors)) {
+          if (deadSteps++ == 0U) {
+            before = branch.state;
+            beforeFactors = branch.factors;
+          }
+          branch.state = at;
+          branch.factors = atFactors;
+          n = targetsOf(branch.state, direction, list);
+          t = ~0U; // the dead layer's targets, from the first
+          continue;
+        }
+      }
       if (!crossed || !certain) {
         follow::Target more[follow::maxDegree<Det>];
         const std::uint32_t m = targetsOf(branch.state, direction, more, target.layer);
@@ -1107,6 +1164,10 @@ class FollowStage : private follow::RateInputs<Rate>
           list[slot] = more[k];
         }
       }
+    }
+    if (deadSteps != 0U) {
+      branch.state = before;
+      branch.factors = beforeFactors;
     }
     return false;
   }
@@ -1337,15 +1398,26 @@ class FollowStage : private follow::RateInputs<Rate>
   /// crossing's angle. \a certain: whether a crossing lies inside its sensor
   /// by n sigma of the state's covariance carried there with the \a traversed
   /// material (`factors`); one the covariance cannot be carried to counts as
-  /// certain.
-  [[nodiscard]] GPUhdi() GPUAlwaysInline() bool crossesSensor(const BoundParameters& state, const CovarianceFactors& factors, const follow::Target& target, const Scalar* reach, const detail::StepMaterial& traversed, PropagationDirection direction, bool& certain) const
+  /// certain. A dead sensor (`SensorCellsView::dead`) is no live crossing,
+  /// and is tested as a live one is: \a deadSensor is the first dead sensor
+  /// the crossing certainly lies inside, which the step past it lands on. A
+  /// dead crossing near its sensor's edge, outside it, or one the covariance
+  /// cannot be carried to tells nothing: passed as a gap is.
+  ///
+  /// The verdict: a live sensor certainly crossed, `Crossing::kLive` with
+  /// \a certain; else a dead one certainly crossed, `Crossing::kDead`; else
+  /// a live one crossed uncertainly, `Crossing::kLive` without \a certain;
+  /// else `Crossing::kNone`. The first live sensor crossed decides the live
+  /// part, as without dead sensors, where the verdict is the same as if
+  /// none were tested.
+  [[nodiscard]] GPUhdi() GPUAlwaysInline() Crossing crossesSensor(const BoundParameters& state, const CovarianceFactors& factors, const follow::Target& target, const Scalar* reach, const detail::StepMaterial& traversed, PropagationDirection direction, bool& certain, SensorID& deadSensor) const
   {
     certain = false;
     const Scalar nSigma = sqrtOf(mParameters->clusterChi2Max);
     // An inactive layer is never a hole, nor a crossing the unconfirmed drop reads (LayerSpec.h).
     if constexpr (Detector<Det>::inactiveLayers != 0U) {
       if (Detector<Det>::isInactiveLayer(target.layer)) {
-        return false;
+        return Crossing::kNone;
       }
     }
     countWork(WorkCounter::kFollowHoleTests);
@@ -1353,7 +1425,18 @@ class FollowStage : private follow::RateInputs<Rate>
     Scalar point[3]{};
     follow::crossingPoint(*mParameters, target.layer, target.prediction, point);
     const Scalar curvature = pointPropagator(mPropagator, from, state).curvature(state.qOverP(), 1.F);
-    const bool crossed = mCells.anySensor(target.layer, target.prediction.phi, reach[0], target.prediction.second, reach[1], [&](std::uint32_t id) {
+    const std::uint8_t* dead = mCells.dead;
+    bool live = false;        // the first live sensor crossed seen
+    bool crossedDead = false; // a dead sensor certainly crossed (deadSensor)
+    // Whether the first live sensor crossed is crossed certainly: the scan stops there.
+    const bool liveCertain = mCells.anySensor(target.layer, target.prediction.phi, reach[0], target.prediction.second, reach[1], [&](std::uint32_t id) {
+      const bool isDead = dead != nullptr && dead[id] != 0U; // no mask: every sensor live
+      // Past the first live sensor crossed, uncertainly, only a dead one
+      // certainly crossed still tells; past the first such dead one, only
+      // a live one.
+      if (isDead ? crossedDead : live) {
+        return false;
+      }
       const TrackingSurface plane = mGeometry->planeAt(static_cast<SensorID>(id), point);
       // One float solve, as the crossing's, for the crossing -- within the
       // sensor's bounds and half a turn -- and the covariance carried there,
@@ -1365,19 +1448,39 @@ class FollowStage : private follow::RateInputs<Rate>
       if (reached.status != PropagationStatus::kOk || follow::beyondHalfTurn(curvature * reached.pathLength)) {
         return false;
       }
-      if (!transported) {
-        certain = true;
-        return true;
+      // 1 inside its sensor by n sigma, 0 not (near its edge or outside), -1
+      // the covariance not carried there.
+      const std::int32_t within = transported ? (insideBySigma(carried, carriedFactors, plane, nSigma) ? 1 : 0) : -1;
+      if (isDead) {
+        if (within == 1) {
+          crossedDead = true;
+          deadSensor = id;
+        }
+        return false; // a live sensor may still be crossed certainly
       }
-      Scalar cov[kBoundCovSize]{};
-      covarianceFromFactors(carriedFactors, cov);
-      const Scalar margin0 = nSigma * sqrtOf(cov[covIndex(kLoc0, kLoc0)]);
-      const Scalar margin1 = nSigma * sqrtOf(cov[covIndex(kLoc1, kLoc1)]);
-      certain = certain || (o2::gpu::CAMath::Abs(carried.loc0()) <= plane.bounds.halfX - margin0 && o2::gpu::CAMath::Abs(carried.loc1()) <= plane.bounds.halfY - margin1);
-      return true;
+      live = true;
+      return within != 0; // one the covariance cannot be carried to counts as certain
     });
-    countWork(WorkCounter::kFollowHoles, crossed ? 1U : 0U);
-    return crossed;
+    countWork(WorkCounter::kFollowHoles, live ? 1U : 0U);
+    if (liveCertain) {
+      certain = true;
+      return Crossing::kLive;
+    }
+    if (crossedDead) {
+      return Crossing::kDead;
+    }
+    return live ? Crossing::kLive : Crossing::kNone;
+  }
+
+  /// Whether \a carried, a crossing of \a plane, lies inside it by \a nSigma
+  /// of its covariance (\a carriedFactors) there (`crossesSensor`).
+  [[nodiscard]] GPUhdi() GPUAlwaysInline() bool insideBySigma(const BoundParameters& carried, const CovarianceFactors& carriedFactors, const TrackingSurface& plane, Scalar nSigma) const
+  {
+    Scalar cov[kBoundCovSize]{};
+    covarianceFromFactors(carriedFactors, cov);
+    const Scalar margin0 = nSigma * sqrtOf(cov[covIndex(kLoc0, kLoc0)]);
+    const Scalar margin1 = nSigma * sqrtOf(cov[covIndex(kLoc1, kLoc1)]);
+    return o2::gpu::CAMath::Abs(carried.loc0()) <= plane.bounds.halfX - margin0 && o2::gpu::CAMath::Abs(carried.loc1()) <= plane.bounds.halfY - margin1;
   }
 
   const IterationParameters<Det>* GPUrestrict() mParameters = nullptr;

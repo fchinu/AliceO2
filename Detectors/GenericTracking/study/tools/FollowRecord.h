@@ -142,13 +142,19 @@ struct FollowRecorder : follow::NoObserver {
 /// \a body(stage), the follow stage of \a iteration (an iteration's
 /// observation) as it ran: with the beam line and the shape test or without,
 /// reading the used mask \a used, the frames' widths \a widthPS and the
-/// sensor cells \a cells, its tracks from \a first.
+/// sensor cells \a cells, its tracks from \a first; its dead sensors those
+/// the follow read (`followDead`), so the replay steps past a dead layer as
+/// the follow went.
 template <DetectorLayout Det, typename Observation, typename Prop, typename Body>
 void withFollowStage(const Observation& iteration, const IterationParameters<Det>& parameters, const TimeFrame<Det>& frame, const TrackingGeometry<Det>& geometry, const Prop& propagator, const std::uint8_t* used, const std::uint32_t* widthPS, const SensorCellsView& cells, std::uint32_t first, const Body& body)
 {
+  SensorCellsView read = cells;
+  if (iteration.followDead != nullptr) {
+    read.dead = iteration.followDead;
+  }
   withBools(
     [&]<bool BeamLine, bool Shape>(std::bool_constant<BeamLine>, std::bool_constant<Shape>) {
-      const FollowStage<Det, BeamLine, Shape> stage{&parameters, &frame, &geometry, propagator, iteration.tracks->view(), used, widthPS, cells, nullptr, parameters.sharedInnermost == 0U, first};
+      const FollowStage<Det, BeamLine, Shape> stage{&parameters, &frame, &geometry, propagator, iteration.tracks->view(), used, widthPS, read, nullptr, parameters.sharedInnermost == 0U, first};
       body(stage);
     },
     parameters.beamConstraint, parameters.shapeTest);
