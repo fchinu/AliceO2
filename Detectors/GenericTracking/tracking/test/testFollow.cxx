@@ -769,8 +769,9 @@ BOOST_AUTO_TEST_CASE(ADeadDiscTakesNoStepAndNoRowPastIt)
   static_assert(linkOf<Mixed>(9U, 11U) == kNoLink && linkOf<Mixed>(11U, 9U) == kNoLink);
   static_assert(linkOf<Mixed>(9U, kDead) != kNoLink && linkOf<Mixed>(kDead, 11U) != kNoLink);
   struct Seen {
-    std::vector<std::pair<LayerID, bool>> holes;
+    std::vector<std::pair<LayerID, Crossing>> holes;
     std::vector<LayerID> targets;
+    std::uint32_t deadSteps = 0U;
   };
   struct Observer : follow::NoObserver {
     Seen* seen = nullptr;
@@ -782,12 +783,13 @@ BOOST_AUTO_TEST_CASE(ADeadDiscTakesNoStepAndNoRowPastIt)
         seen->targets.push_back(layer);
       }
     }
-    void hole(LayerID layer, bool crossed) const
+    void hole(LayerID layer, Crossing crossing) const
     {
       if (outward) {
-        seen->holes.emplace_back(layer, crossed);
+        seen->holes.emplace_back(layer, crossing);
       }
     }
+    void deadStep(LayerID /*layer*/, SensorID /*sensor*/, const BoundParameters& /*state*/, const CovarianceFactors& /*factors*/) const { seen->deadSteps += outward ? 1U : 0U; }
   };
   // Hits 0-3: layer 0 and discs 8, 9 and 11.
   const auto hits = mixedtoy::helixHits(0.6, 2.2, 1.8, {0U, 8U, 9U, 11U});
@@ -823,10 +825,11 @@ BOOST_AUTO_TEST_CASE(ADeadDiscTakesNoStepAndNoRowPastIt)
 
   BOOST_REQUIRE(!live.holes.empty());
   BOOST_TEST(live.holes[0].first == kDead);
-  BOOST_TEST(live.holes[0].second);
+  BOOST_TEST((live.holes[0].second == Crossing::kLive));
   BOOST_REQUIRE(!past.holes.empty());
   BOOST_TEST(past.holes[0].first == kDead);
-  BOOST_TEST(!past.holes[0].second);
+  BOOST_TEST((past.holes[0].second == Crossing::kDead));
+  BOOST_TEST(past.deadSteps == 0U);
   BOOST_TEST(past.targets == live.targets, boost::test_tools::per_element());
   BOOST_TEST((std::ranges::find(past.targets, LayerID{11U}) == past.targets.end()));
   BOOST_TEST(pastProposal.outwardCount == 0U);
@@ -855,6 +858,175 @@ BOOST_AUTO_TEST_CASE(ADeadLayerWithNothingPastItTakesNoRow)
   }
   const auto proposal = followTrack(fixture, tracks, used, followParameters(), false, 0, 1U, dead);
   BOOST_TEST(proposal.outwardCount == 0U);
+}
+
+/// What an observer sees of the dead layer's step, the track and rows of
+/// `ADeadLayerIsNoHoleAndTheRowsBeyondItAreTaken`: outward, layer 5's test
+/// is `Crossing::kDead`, then the step onto one of its sensors, from whose
+/// state on layer 5 the search goes on and finds layer 6 -- the target
+/// after the step, never one before it. Live, the same test is
+/// `Crossing::kLive` and there is no such step.
+BOOST_AUTO_TEST_CASE(AnObserverSeesTheDeadStepAndTheStateItGoesOnFrom)
+{
+  using namespace toybarrel8;
+  struct Seen {
+    std::vector<std::pair<LayerID, Crossing>> holes;
+    std::vector<LayerID> targets;
+    std::vector<SensorID> deadSensors;
+    std::vector<LayerID> deadLayers;
+    std::vector<LayerID> deadStateLayers;
+    std::vector<std::size_t> targetsBeforeDead;
+  };
+  struct Observer : follow::NoObserver {
+    Seen* seen = nullptr;
+    mutable bool outward = false;
+    void begin(PropagationDirection direction) const { outward = direction == PropagationDirection::kForward; }
+    void target(LayerID layer, const CandidateWindow& /*window*/) const
+    {
+      if (outward) {
+        seen->targets.push_back(layer);
+      }
+    }
+    void hole(LayerID layer, Crossing crossing) const
+    {
+      if (outward) {
+        seen->holes.emplace_back(layer, crossing);
+      }
+    }
+    void deadStep(LayerID layer, SensorID sensor, const BoundParameters& state, const CovarianceFactors& /*factors*/) const
+    {
+      if (outward) {
+        seen->deadLayers.push_back(layer);
+        seen->deadSensors.push_back(sensor);
+        seen->deadStateLayers.push_back(trackingGeometry().surface(state.surface).layer);
+        seen->targetsBeforeDead.push_back(seen->targets.size());
+      }
+    }
+  };
+  const auto hits = sensorHelixHits(0.42, 0.025, 1.8);
+  const Fixture fixture{hits};
+  const auto pool = std::make_shared<BoundedMemoryResource>();
+  const auto tracks = fittedTrack(fixture, 0U, 4U, pool);
+  std::vector<std::uint8_t> used(fixture.frame->size(), kFree);
+  used[fixture.row(5U)] = kExclusive;
+  const auto parameters = followParameters();
+  const auto widths = widthBounds(fixture);
+  const auto view = tracks.view();
+  const auto observe = [&](const std::vector<std::uint8_t>& dead) {
+    auto cells = toyCells().view();
+    cells.dead = dead.data();
+    std::vector<ToyProposal> proposals(1U);
+    const FollowStage<Det> stage{&parameters, fixture.frame.get(), &trackingGeometry(), Propagator{}, view, used.data(), widths.data(), cells, proposals.data(), false, 0U};
+    Seen seen;
+    stage.follow(view.state[0], view.outwardState[0], view.clusters[0], view.count[0], proposals[0], Observer{{}, &seen});
+    return std::pair{seen, proposals[0].outwardCount};
+  };
+
+  std::vector<std::uint8_t> dead(static_cast<std::size_t>(Det::nSensors), 0U);
+  const auto [live, liveCount] = observe(dead);
+  BOOST_TEST(liveCount == 0U);
+  BOOST_TEST(live.deadLayers.empty());
+  BOOST_REQUIRE(live.holes.size() == 1U);
+  BOOST_TEST(live.holes[0].first == 5U);
+  BOOST_TEST((live.holes[0].second == Crossing::kLive));
+
+  const SensorID first = firstSensorOfLayer<Det>(5U);
+  const SensorID end = firstSensorOfLayer<Det>(6U);
+  for (SensorID sensor = first; sensor < end; ++sensor) {
+    dead[sensor] = 1U;
+  }
+  const auto [past, pastCount] = observe(dead);
+  BOOST_TEST(pastCount == 2U);
+  BOOST_REQUIRE(past.holes.size() == 1U);
+  BOOST_TEST(past.holes[0].first == 5U);
+  BOOST_TEST((past.holes[0].second == Crossing::kDead));
+  BOOST_REQUIRE(past.deadLayers.size() == 1U);
+  BOOST_TEST(past.deadLayers[0] == 5U);
+  BOOST_TEST((past.deadSensors[0] >= first && past.deadSensors[0] < end));
+  BOOST_TEST(past.deadStateLayers[0] == 5U);
+  // Layer 5 searched before the step, layers 6 and 7 after it.
+  BOOST_TEST(past.targetsBeforeDead[0] == 1U);
+  BOOST_REQUIRE(past.targets.size() == 3U);
+  BOOST_TEST(past.targets[0] == 5U);
+  BOOST_TEST(past.targets[1] == 6U);
+  BOOST_TEST(past.targets[2] == 7U);
+}
+
+/// The dead sensor that counts is the one the track crosses, not any of its
+/// layer's in the search's reach. The track and rows of
+/// `ADeadLayerIsNoHoleAndTheRowsBeyondItAreTaken`, the helix crossing layer
+/// 5 inside sensor S (its hit's). With S alone dead, its live neighbours
+/// listed or not, the test is `Crossing::kDead`, the step lands on S and
+/// rows 6 and 7 are taken. With every other sensor of layer 5 dead and S
+/// live, the test is `Crossing::kLive`, a hole: no step onto a dead
+/// neighbour the track does not cross, and the direction ends there.
+BOOST_AUTO_TEST_CASE(OnlyTheDeadSensorTheTrackCrossesMakesTheStep)
+{
+  using namespace toybarrel8;
+  struct Seen {
+    std::vector<Crossing> holes;
+    std::vector<SensorID> deadSensors;
+  };
+  struct Observer : follow::NoObserver {
+    Seen* seen = nullptr;
+    mutable bool outward = false;
+    void begin(PropagationDirection direction) const { outward = direction == PropagationDirection::kForward; }
+    void hole(LayerID layer, Crossing crossing) const
+    {
+      if (outward && layer == 5U) {
+        seen->holes.push_back(crossing);
+      }
+    }
+    void deadStep(LayerID /*layer*/, SensorID sensor, const BoundParameters& /*state*/, const CovarianceFactors& /*factors*/) const
+    {
+      if (outward) {
+        seen->deadSensors.push_back(sensor);
+      }
+    }
+  };
+  const auto hits = sensorHelixHits(0.42, 0.025, 1.8);
+  const Fixture fixture{hits};
+  const auto pool = std::make_shared<BoundedMemoryResource>();
+  const auto tracks = fittedTrack(fixture, 0U, 4U, pool);
+  std::vector<std::uint8_t> used(fixture.frame->size(), kFree);
+  used[fixture.row(5U)] = kExclusive;
+  const auto parameters = followParameters();
+  const auto widths = widthBounds(fixture);
+  const auto view = tracks.view();
+  const auto observe = [&](const std::vector<std::uint8_t>& dead) {
+    auto cells = toyCells().view();
+    cells.dead = dead.data();
+    std::vector<ToyProposal> proposals(1U);
+    const FollowStage<Det> stage{&parameters, fixture.frame.get(), &trackingGeometry(), Propagator{}, view, used.data(), widths.data(), cells, proposals.data(), false, 0U};
+    Seen seen;
+    stage.follow(view.state[0], view.outwardState[0], view.clusters[0], view.count[0], proposals[0], Observer{{}, &seen});
+    return std::pair{seen, proposals[0]};
+  };
+
+  const SensorID crossed = hits[5].surface;
+  const SensorID first = firstSensorOfLayer<Det>(5U);
+  const SensorID end = firstSensorOfLayer<Det>(6U);
+  BOOST_REQUIRE((crossed >= first && crossed < end));
+
+  std::vector<std::uint8_t> dead(static_cast<std::size_t>(Det::nSensors), 0U);
+  dead[crossed] = 1U;
+  const auto [alone, aloneProposal] = observe(dead);
+  BOOST_REQUIRE(alone.holes.size() == 1U);
+  BOOST_TEST((alone.holes[0] == Crossing::kDead));
+  BOOST_REQUIRE(alone.deadSensors.size() == 1U);
+  BOOST_TEST(alone.deadSensors[0] == crossed);
+  BOOST_REQUIRE(aloneProposal.outwardCount == 2U);
+  BOOST_TEST(aloneProposal.outward[0] == fixture.row(6U));
+  BOOST_TEST(aloneProposal.outward[1] == fixture.row(7U));
+
+  for (SensorID sensor = first; sensor < end; ++sensor) {
+    dead[sensor] = sensor == crossed ? 0U : 1U;
+  }
+  const auto [others, othersProposal] = observe(dead);
+  BOOST_REQUIRE(others.holes.size() == 1U);
+  BOOST_TEST((others.holes[0] == Crossing::kLive));
+  BOOST_TEST(others.deadSensors.empty());
+  BOOST_TEST(othersProposal.outwardCount == 0U);
 }
 
 /// The unconfirmed drop: row 6 taken, the follow takes row 5,

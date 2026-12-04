@@ -592,7 +592,12 @@ GPUhdi() GPUAlwaysInline() void windowCentre(const IterationParameters<Det>& par
 ///  - each row the search visits, with its outcome (`visit`) and the update's
 ///    chi2 (0 where the update was not made);
 ///  - a ranking by confirmation (the lookahead), with the rows passing;
-///  - each hole test, with whether the track crosses a sensor;
+///  - each hole test, with whether the track crosses a live sensor, dead
+///    sensors only, or none (`Crossing`);
+///  - each step onto a dead sensor without a measurement (`overTargets`):
+///    the layer, the sensor, and the parameters and covariance factors the
+///    search goes on from -- the targets, rows and holes after it are seen
+///    from that state, no longer from the step's;
 ///  - the row a step takes and its chi2;
 ///  - the last row dropped as nothing confirms it (the unconfirmed drop), refused at the
 ///    layout's end (`followEndMaxSqrtDet`);
@@ -605,7 +610,8 @@ struct NoObserver {
   GPUhdi() GPUAlwaysInline() void target(LayerID /*layer*/, const CandidateWindow& /*window*/) const {}
   GPUhdi() GPUAlwaysInline() void candidate(LayerID /*layer*/, std::uint32_t /*row*/, StepOutcome /*outcome*/, Scalar /*chi2*/) const {}
   GPUhdi() GPUAlwaysInline() void lookahead(std::uint32_t /*passing*/) const {}
-  GPUhdi() GPUAlwaysInline() void hole(LayerID /*layer*/, bool /*crossed*/) const {}
+  GPUhdi() GPUAlwaysInline() void hole(LayerID /*layer*/, Crossing /*crossing*/) const {}
+  GPUhdi() GPUAlwaysInline() void deadStep(LayerID /*layer*/, SensorID /*sensor*/, const BoundParameters& /*state*/, const CovarianceFactors& /*factors*/) const {}
   /// the lookahead's confirmation of a nominal row (`confirm`): the row, its chi2, and
   /// the next step's row confirming it and that row's chi2 (kNoCluster: none).
   GPUhdi() GPUAlwaysInline() void lookaheadConfirmation(std::uint32_t /*row*/, Scalar /*chi2*/, std::uint32_t /*next*/, Scalar /*nextChi2*/) const {}
@@ -1529,7 +1535,7 @@ class FollowStage
       SensorID deadSensor = kInvalidSensorID;
       const Crossing crossing = crossesSensor(branch.state, branch.factors, target, reach, traversed, direction, certain, deadSensor);
       const bool crossed = crossing == Crossing::kLive;
-      observe.hole(target.layer, crossed);
+      observe.hole(target.layer, crossing);
       branch.crossed = branch.crossed || crossed;
       if (crossed && certain && ++branch.holes > mParameters->followHoles) {
         if (deadSteps != 0U) {
@@ -1553,6 +1559,7 @@ class FollowStage
           }
           branch.state = at;
           branch.factors = atFactors;
+          observe.deadStep(target.layer, deadSensor, branch.state, branch.factors);
           n = targetsOf(branch.state, direction, list);
           t = ~0U; // the dead layer's targets, from the first
           continue;

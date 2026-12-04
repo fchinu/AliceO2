@@ -176,17 +176,42 @@ class FollowAnatomy
     std::uint32_t row = 0;
     Scalar chi2 = 0.F;
   };
+  /// A step onto a dead sensor without a measurement (`deadStep`): the
+  /// targets after it are searched from its state, not the step's.
+  struct DeadStep {
+    LayerID layer = 0;
+    SensorID sensor = kInvalidSensorID;
+    BoundTrackState state;
+    CovarianceFactors factors;
+  };
+  /// A target the step searched, in order, and the state it was searched
+  /// from: 0 the step's own, else `dead[origin - 1]`'s.
+  struct Target {
+    LayerID layer = 0;
+    std::uint32_t origin = 0U;
+  };
   struct Step {
     std::uint32_t direction = 0U; ///< 0 outward, 1 inward
     BoundTrackState state;
     CovarianceFactors factors;
-    std::vector<LayerID> targets;
+    std::vector<Target> targets;
+    std::vector<DeadStep> dead;
     std::vector<Candidate> candidates;
     std::uint32_t taken = ClusterList<kMaxClusters>::kNoCluster;
     Scalar chi2 = 0.F;
     /// The lookahead's confirmations (`lookaheadConfirmation`): each passing row it
     /// ranked, and whether a row of the next step confirmed it.
     std::vector<std::pair<std::uint32_t, bool>> confirmations;
+
+    /// The state and factors \a target was searched from.
+    [[nodiscard]] std::pair<const BoundTrackState&, const CovarianceFactors&> origin(const Target& target) const
+    {
+      if (target.origin == 0U) {
+        return {state, factors};
+      }
+      const auto& at = dead[target.origin - 1U];
+      return {at.state, at.factors};
+    }
   };
   struct Recorder {
     std::vector<Step> steps;
@@ -204,7 +229,16 @@ class FollowAnatomy
       step.state = withCovariance(state, factors);
       step.factors = factors;
     }
-    void target(LayerID layer, const CandidateWindow& /*window*/) const { recorder->steps.back().targets.push_back(layer); }
+    void target(LayerID layer, const CandidateWindow& /*window*/) const
+    {
+      auto& step = recorder->steps.back();
+      step.targets.push_back({.layer = layer, .origin = static_cast<std::uint32_t>(step.dead.size())});
+    }
+    /// The walk carried onto a dead sensor: the targets after it are searched from \a state.
+    void deadStep(LayerID layer, SensorID sensor, const BoundParameters& state, const CovarianceFactors& factors) const
+    {
+      recorder->steps.back().dead.push_back({.layer = layer, .sensor = sensor, .state = withCovariance(state, factors), .factors = factors});
+    }
     /// The rows the update was made for, its chi2 (infinity where it failed).
     void candidate(LayerID layer, std::uint32_t row, StepOutcome outcome, Scalar chi2) const
     {
@@ -421,18 +455,22 @@ class FollowAnatomy
   }
 
   /// The `Q` lines of step \a k: per layer it targeted, the particle's row
-  /// there predicted from the step's own state (`predict`), the best by chi2.
+  /// there predicted from the state the target was searched from -- the
+  /// step's own, or past a dead sensor that dead step's (`Step::origin`) --
+  /// (`predict`), the best by chi2.
   void writePredictions(const Context& context, const Step& step, std::uint32_t k)
   {
     const auto direction = step.direction == 0U ? PropagationDirection::kForward : PropagationDirection::kBackward;
-    for (const auto target : step.targets) {
+    for (const auto& seen : step.targets) {
+      const auto target = seen.layer;
+      const auto [state, factors] = step.origin(seen);
       std::array<Scalar, 7> best{};
       std::uint32_t bestRow = ClusterList<kMaxClusters>::kNoCluster;
       for (const auto row : mRowsOf[context.particle]) {
         if (mTruth->rows[row].layer != target) {
           continue;
         }
-        const auto prediction = predict(context, step.state, step.factors, row, direction);
+        const auto prediction = predict(context, state, factors, row, direction);
         if (bestRow == ClusterList<kMaxClusters>::kNoCluster || prediction[0] < best[0]) {
           best = prediction;
           bestRow = row;
@@ -452,7 +490,7 @@ class FollowAnatomy
       return ownChi2 <= parameters.clusterChi2Max ? StepClass::kSwap : StepClass::kRefused;
     }
     // The targets searched up to the taken one, in their order.
-    const auto upTo = std::ranges::find(step.targets, static_cast<LayerID>(takenLayer));
+    const auto upTo = std::ranges::find(step.targets, static_cast<LayerID>(takenLayer), &Target::layer);
     bool ownFreeOnTaken = false;
     bool ownHeldOnTaken = false;
     bool ownFreeNearer = false;
@@ -466,7 +504,7 @@ class FollowAnatomy
       ownFreeBeyond = ownFreeBeyond || free;
       if (std::cmp_equal(layer, takenLayer)) {
         (free ? ownFreeOnTaken : ownHeldOnTaken) = true;
-      } else if (free && std::find(step.targets.begin(), upTo, layer) != upTo) {
+      } else if (free && std::ranges::find(step.targets.begin(), upTo, layer, &Target::layer) != upTo) {
         ownFreeNearer = true;
       }
     }
