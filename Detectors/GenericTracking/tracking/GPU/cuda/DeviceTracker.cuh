@@ -905,6 +905,7 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
   static constexpr std::uint32_t kLayerCount = LayerRowMap<Det>::kLayerCount;
   static constexpr std::uint32_t kInitialStaging = std::uint32_t{1} << 20U;
   static constexpr std::uint32_t kMaxClusters = maxChainLayers<Det>;
+  static constexpr auto kSensors = static_cast<std::uint32_t>(Det::nSensors); ///< the dead mask's length (`setDeadSensors`)
   using Records = DeviceStageOutput<SelectionRecordOf<kMaxClusters>::template RecordT>;
   using CapturedRoads = DeviceColumns<tracker_detail::CapturedRoadOf<kMaxClusters>::template RecordT>;
   using IterationReport = typename DeviceTracker<Det>::IterationReport;
@@ -985,7 +986,7 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
         std::memcpy(mHostCellsGeometry.data(), static_cast<const void*>(&geometry), sizeof(geometry));
       }
       const SensorCells<Det>& cells = *mHostCells;
-      if (!mCellLayers.allocate(mArena, cells.layers().size()) || !mCellOffsets.allocate(mArena, cells.offsets().size()) || !mCellSensors.allocate(mArena, std::max<std::size_t>(cells.sensors().size(), 1U)) || !mCellFootprints.allocate(mArena, std::max<std::size_t>(cells.footprints().size(), 1U))) {
+      if (!mCellLayers.allocate(mArena, cells.layers().size()) || !mCellOffsets.allocate(mArena, cells.offsets().size()) || !mCellSensors.allocate(mArena, std::max<std::size_t>(cells.sensors().size(), 1U)) || !mCellFootprints.allocate(mArena, std::max<std::size_t>(cells.footprints().size(), 1U)) || !mCellDead.allocate(mArena, kSensors)) {
         closeFrom(Scope::kRun);
         return StageStatus::kOutOfMemory;
       }
@@ -994,6 +995,7 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
       upload(cells.sensors().data(), mCellSensors, cells.sensors().size(), mStream);
       upload(cells.footprints().data(), mCellFootprints, cells.footprints().size(), mStream);
       mSensorCells = {.layers = mCellLayers.data(), .offsets = mCellOffsets.data(), .sensors = mCellSensors.data()};
+      uploadDead();
     }
     // The layers' sensors' area, for the follow's last-row trim.
     mFollows = std::ranges::any_of(iterations, [](const auto& parameters) { return parameters.follow; });
@@ -1049,6 +1051,21 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
     mHostFrame = &frame;
     mPlan = &plan;
     return StageStatus::kComplete;
+  }
+
+  void setDeadSensors(std::span<const std::uint8_t> mask) final
+  {
+    if (mask.size() != kSensors) {
+      throw std::invalid_argument("device tracker: a dead-sensor mask of another length than the sensors");
+    }
+    if (std::ranges::equal(mask, mHostDead)) {
+      return;
+    }
+    mHostDead.assign(mask.begin(), mask.end());
+    if (mConfigured && mSensorCells.layers != nullptr) {
+      uploadDead();
+      mStream.synchronize(); // mHostDead may change once this returns
+    }
   }
 
   void setFlatChunkPairs(std::uint32_t pairs) final { mFlatOptions.maxChunkPairs = pairs; }
@@ -2624,9 +2641,19 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
     mCellOffsets = {};
     mCellSensors = {};
     mCellFootprints = {};
+    mCellDead = {};
     mSensorCells = {};
     mLayerArea = {};
     mFollows = false;
+  }
+
+  /// The host's dead mask (`setDeadSensors`) into the run's buffer, in the
+  /// sensor cells' view. On mStream: the caller synchronises before
+  /// mHostDead changes.
+  void uploadDead()
+  {
+    upload(mHostDead.data(), mCellDead, mHostDead.size(), mStream);
+    mSensorCells.dead = mCellDead.data();
   }
 
   void closeChunks() noexcept
@@ -2675,6 +2702,9 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
   DeviceSpan<std::uint32_t> mCellOffsets;
   DeviceSpan<std::uint32_t> mCellSensors;
   DeviceSpan<SensorFootprint> mCellFootprints; ///< per sensor, for the overlap partners' search
+  DeviceSpan<std::uint8_t> mCellDead;          ///< the dead mask, per sensor (`setDeadSensors`)
+  /// The same on the host, all live until set; kept across runs.
+  std::vector<std::uint8_t> mHostDead = std::vector<std::uint8_t>(kSensors, 0U);
   SensorCellsView mSensorCells;
   /// The sensor cells on the host and the geometry they were built from.
   std::optional<SensorCells<Det>> mHostCells;

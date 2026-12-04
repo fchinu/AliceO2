@@ -256,14 +256,35 @@ class Tracker
 
   /// What the road fit and the refit need: the sensors with their link
   /// material and the field. Required by `run(frame, ...)`, not by `runSlice`.
+  /// The dead sensors (`setDeadSensors`) are kept.
   void setTrackModel(const TrackingGeometry<Det>& geometry, const Propagator& propagator)
   {
     mGeometry = &geometry;
     mPropagator = propagator;
     // The sensors by place, once, where an iteration follows or the layout
-    // has overlap partners.
+    // has overlap partners; the dead mask carried over, the new cells' own
+    // all live (both `Det::nSensors` long).
     if (overlapLayers<Det> != 0U || std::ranges::any_of(mIterations, [](const auto& parameters) { return parameters.follow; })) {
-      mSensorCells = SensorCells<Det>(geometry);
+      SensorCells<Det> cells(geometry);
+      std::ranges::copy(std::as_const(mSensorCells).dead(), cells.dead().begin());
+      mSensorCells = std::move(cells);
+    }
+  }
+
+  /// The timeframe's dead sensors, into the sensor cells' mask (`deadMask`):
+  /// every other sensor live. Throws std::out_of_range, the mask unchanged,
+  /// for a sensor beyond the layout's: a dead map of another geometry.
+  void setDeadSensors(std::span<const SensorID> dead)
+  {
+    const auto mask = mSensorCells.dead();
+    for (const SensorID sensor : dead) {
+      if (sensor >= mask.size()) {
+        throw std::out_of_range("dead sensor " + std::to_string(sensor) + " beyond the layout's " + std::to_string(mask.size()) + " sensors");
+      }
+    }
+    std::ranges::fill(mask, std::uint8_t{0U});
+    for (const SensorID sensor : dead) {
+      mask[sensor] = 1U;
     }
   }
 
@@ -531,6 +552,9 @@ class Tracker
   void setSliceObserver(SliceObserver observer) { mSliceObserver = std::move(observer); }
   /// Called by `run` after every completed iteration, as the slice observer.
   void setIterationObserver(IterationObserver observer) { mIterationObserver = std::move(observer); }
+
+  /// The dead-sensor mask the follow reads, `Det::nSensors` long (`setDeadSensors`).
+  [[nodiscard]] std::span<const std::uint8_t> deadMask() const { return mSensorCells.dead(); }
 
   /// The source map of the last slice: its halo rows.
   [[nodiscard]] const typename Scratch::Sources& sources() const { return mScratch.sources(); }

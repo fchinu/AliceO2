@@ -116,6 +116,7 @@ template <bool WithMaterial>
 class Conditions<detectors::TRKFT3, WithMaterial>
 {
  public:
+  /// No dead map (`deadSensors`): ALICE 3 has none, nothing is dead.
   explicit Conditions(std::vector<o2::framework::InputSpec>& inputs)
     : mRequest(std::make_shared<o2::base::GRPGeomRequest>(false, false, false, false, false, o2::base::GRPGeomRequest::Aligned, inputs)),
       mDictionaries(inputs)

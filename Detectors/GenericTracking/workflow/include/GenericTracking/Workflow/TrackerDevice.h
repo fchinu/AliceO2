@@ -105,6 +105,7 @@ void trackTimeframe(o2::framework::ProcessingContext& pc, TrackingInterface<Det>
 
   const auto input = readTimeframe<Det>(pc, withVertices);
   interface.configureFor(conditions, input.shipped);
+  interface.setDeadSensors(conditions, orbit);
   // The detector's frame selection (FrameSelection.h): the mask's frames,
   // published on every way out, the vertex cut's once it has run.
   using Selection = typename FrameSelectionOf<Det>::type;

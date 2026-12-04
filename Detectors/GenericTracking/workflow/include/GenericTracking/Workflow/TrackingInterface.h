@@ -22,6 +22,8 @@
 /// Per timeframe, in this order:
 /// - `configureFor`: `configure` on the first timeframe and for a new shipped
 ///   beam line;
+/// - `setDeadSensors`: the timeframe's dead sensors, none for a detector
+///   without a dead map;
 /// - `checkInput`: the columns, the grid offsets, the variances, the seeds;
 /// - `vertices`: the input seeds, or the own vertexer's;
 /// - `track`: plan and run;
@@ -64,6 +66,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -249,6 +252,24 @@ class TrackingInterface
     }
   }
 
+  /// The timeframe's dead sensors at \a orbit, from \a conditions where the
+  /// detector has a dead map (`deadSensors(orbit)`); else none: after
+  /// `configureFor`, before the vertices and the tracking.
+  template <class Conditions>
+  void setDeadSensors(Conditions& conditions, std::uint32_t orbit)
+  {
+    std::span<const SensorID> dead;
+    if constexpr (requires { { conditions.deadSensors(orbit) } -> std::convertible_to<std::span<const SensorID>>; }) {
+      dead = conditions.deadSensors(orbit);
+    }
+    mDeadSensors.assign(dead.begin(), dead.end());
+    mTracker->setDeadSensors(mDeadSensors);
+    // The device tracker follows on its own copy of the host's mask.
+    if (mDevice) {
+      mDevice->setDeadSensors(mTracker->deadMask());
+    }
+  }
+
   /// The input's checks: every column \a columns as long as the others, the
   /// grid's prefix \a offsets over its \a bucketCount buckets ending at the
   /// row count, every measurement's variances fit for the fit, \a seeds
@@ -405,6 +426,9 @@ class TrackingInterface
   [[nodiscard]] const Material& material() const { return *mMaterial; }
   [[nodiscard]] const LinkMaterial<Det>& linkMaterial() const { return mTracking->material(); }
   [[nodiscard]] const BeamLine& beamLine() const { return mBeamLine; }
+  /// The timeframe's dead sensors as of the last `setDeadSensors`, sorted;
+  /// none for a detector without a dead map.
+  [[nodiscard]] std::span<const SensorID> deadSensors() const { return mDeadSensors; }
   [[nodiscard]] const GridGeometry<Det>& grid() const
   {
     if (!mGrid) {
@@ -543,6 +567,8 @@ class TrackingInterface
   double mBzKiloGauss = 0.;
   std::unique_ptr<const Geometry<Det>> mGeometry;
   const Material* mMaterial = nullptr; ///< the condition's (MaterialLUT.h)
+  /// The dead sensors as of the last `setDeadSensors` (`deadSensors`).
+  std::vector<SensorID> mDeadSensors;
   std::unique_ptr<TrackingGeometry<Det>> mTracking;
   /// The LUT the tracking geometry's material tables were filled from.
   BeamLine mBeamLine;                     ///< the producer's, the trackers were built for

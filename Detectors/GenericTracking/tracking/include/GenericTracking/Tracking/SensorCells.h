@@ -43,6 +43,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <vector>
 
 namespace o2::gtrk
@@ -92,6 +93,9 @@ struct SensorCellsView {
   const SensorCellLayer* layers = nullptr;
   const std::uint32_t* offsets = nullptr;
   const std::uint32_t* sensors = nullptr;
+  /// Per sensor, nonzero for dead (`Tracker::setDeadSensors`); null: every
+  /// sensor live.
+  const std::uint8_t* dead = nullptr;
 
   /// Every sensor of \a layer listed in a cell that the range \a phi +-
   /// \a phiReach, \a second +- \a secondReach covers, until \a visit returns
@@ -191,7 +195,9 @@ class SensorCells
   SensorCells() = default;
   explicit SensorCells(const TrackingGeometry<Det>& geometry) { build(geometry); }
 
-  [[nodiscard]] SensorCellsView view() const { return {.layers = mLayers.data(), .offsets = mOffsets.data(), .sensors = mSensors.data()}; }
+  [[nodiscard]] SensorCellsView view() const { return {.layers = mLayers.data(), .offsets = mOffsets.data(), .sensors = mSensors.data(), .dead = mDead.data()}; }
+  [[nodiscard]] std::span<const std::uint8_t> dead() const { return mDead; }
+  [[nodiscard]] std::span<std::uint8_t> dead() { return mDead; }
   [[nodiscard]] const std::vector<SensorCellLayer>& layers() const { return mLayers; }
   [[nodiscard]] const std::vector<std::uint32_t>& offsets() const { return mOffsets; }
   [[nodiscard]] const std::vector<std::uint32_t>& sensors() const { return mSensors; }
@@ -357,6 +363,7 @@ class SensorCells
   std::vector<std::uint32_t> mOffsets;
   std::vector<std::uint32_t> mSensors;
   std::vector<SensorFootprint> mFootprints;
+  std::vector<std::uint8_t> mDead = std::vector<std::uint8_t>(static_cast<std::size_t>(Det::nSensors), 0U);
 };
 
 } // namespace o2::gtrk

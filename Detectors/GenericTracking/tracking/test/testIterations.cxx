@@ -852,4 +852,21 @@ BOOST_AUTO_TEST_CASE(TwoFrameLengthsWithAMarginReachEveryLink)
   }
 }
 
+/// A new track model rebuilds the sensor cells the follow reads; the dead
+/// sensors set before it are kept, not reset to all live.
+BOOST_AUTO_TEST_CASE(ANewTrackModelKeepsTheDeadSensors)
+{
+  const auto tracker = makeTracker({iterations().front()});
+  const std::array<SensorID, 2> dead{1U, static_cast<SensorID>(Det::nSensors - 1)};
+  tracker->setDeadSensors(dead);
+  const auto* before = tracker->deadMask().data();
+  tracker->setTrackModel(trackingGeometry(), Propagator{});
+  const auto mask = tracker->deadMask();
+  BOOST_TEST(mask.data() != before); // rebuilt: the follow is on
+  BOOST_REQUIRE(mask.size() == static_cast<std::size_t>(Det::nSensors));
+  BOOST_TEST(std::ranges::count(mask, std::uint8_t{1U}) == 2);
+  BOOST_TEST(mask[1] == 1U);
+  BOOST_TEST(mask.back() == 1U);
+}
+
 } // namespace o2::gtrk

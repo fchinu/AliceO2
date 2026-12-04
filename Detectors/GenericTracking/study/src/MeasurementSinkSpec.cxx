@@ -3044,7 +3044,8 @@ class MeasurementSinkTask : public Task
   void run(ProcessingContext& pc) final
   {
     mConditions->checkUpdates(pc);
-    LOGP(info, "{}: the timeframe at orbit {}", Det::name, pc.services().get<o2::framework::TimingInfo>().firstTForbit);
+    const auto orbit = pc.services().get<o2::framework::TimingInfo>().firstTForbit;
+    LOGP(info, "{}: the timeframe at orbit {}", Det::name, orbit);
     // The tracking's timeframe ends on every way out of this one.
     const auto ended = mInterface.endTimeframeOnExit();
     // The trackers are built for the timeframe's beam line and grid, again when they change.
@@ -3052,6 +3053,8 @@ class MeasurementSinkTask : public Task
     if (mInterface.configureFor(*mConditions, input.shipped)) {
       observeTracker();
     }
+    // The reconstruction's dead sensors, so the study tracks as it does.
+    mInterface.setDeadSensors(*mConditions, orbit);
     const auto& columns = input.columns;
     const auto offsets = input.offsets;
 
