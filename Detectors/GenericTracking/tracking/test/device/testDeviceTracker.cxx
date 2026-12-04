@@ -20,7 +20,8 @@
 /// and mask, and the timeframe's tracks are compared: byte for byte in the
 /// deterministic build, up to the last bits of the float columns with fast
 /// math. The device also runs a timeframe
-/// alone, and its lifecycle and failures are checked. Needs the device.
+/// alone, and follows past a dead layer as the host does; its lifecycle and
+/// failures are checked. Needs the device.
 
 #define BOOST_TEST_DYN_LINK
 #define BOOST_TEST_MODULE Test GTRK device tracker
@@ -173,9 +174,44 @@ struct Options {
   /// `kFirstTwinLayer` and the soft tracks' twins there for the follow
   /// (`hits`).
   double kinkSigma = 1.;
+  /// A layer without rows, its hits dropped (`hitsOf`); -1 for none.
+  std::int32_t emptyLayer = -1;
+  /// Whether the empty layer's sensors are dead (`Tracker::setDeadSensors`)
+  /// rather than only empty: the device gets the host's mask (`compare`).
+  bool deadSensors = false;
+  /// Whether the device gets the mask on a configured run, uploaded at
+  /// once, rather than before `configureRun`, which uploads it.
+  bool deadAfterConfigure = false;
 };
 
-std::string describe(const Options& options) { return std::string{options.source == VertexSource::kBeamLine ? "beam line" : "vertex list"} + ", width " + std::to_string(options.width) + ", shared " + std::to_string(options.sharedInnermost) + (options.extension ? ", follow" : ", no follow") + (options.kinkSigma > 1. ? ", kink allowance " + std::to_string(options.kinkSigma) + " sigma" : ""); }
+std::string describe(const Options& options)
+{
+  std::string text = std::string{options.source == VertexSource::kBeamLine ? "beam line" : "vertex list"} + ", width " + std::to_string(options.width) + ", shared " + std::to_string(options.sharedInnermost) + (options.extension ? ", follow" : ", no follow") + (options.kinkSigma > 1. ? ", kink allowance " + std::to_string(options.kinkSigma) + " sigma" : "");
+  if (options.emptyLayer >= 0) {
+    text += ", layer " + std::to_string(options.emptyLayer) + (options.deadSensors ? (options.deadAfterConfigure ? " dead, set on the configured run" : " dead, set before the run") : " empty");
+  }
+  return text;
+}
+
+/// The fixture's hits for \a options: `hits`, without the empty layer's.
+std::vector<Hit> hitsOf(const Options& options)
+{
+  auto result = hits(options.kinkSigma > 1.);
+  if (options.emptyLayer >= 0) {
+    std::erase_if(result, [&](const Hit& hit) { return static_cast<std::int32_t>(hit.point.layer) == options.emptyLayer; });
+  }
+  return result;
+}
+
+/// Every sensor of \a layer.
+std::vector<SensorID> sensorsOf(LayerID layer)
+{
+  std::vector<SensorID> sensors;
+  for (SensorID sensor = firstSensorOfLayer<Det>(layer); sensor < firstSensorOfLayer<Det>(static_cast<LayerID>(layer + 1U)); ++sensor) {
+    sensors.push_back(sensor);
+  }
+  return sensors;
+}
 
 std::unique_ptr<Host> makeHost(const Options& options)
 {
@@ -190,6 +226,9 @@ std::unique_ptr<Host> makeHost(const Options& options)
   }
   auto tracker = std::make_unique<Host>(settings, Fixture::kBeamConstraint, trackingGeometry().material(), std::make_shared<BoundedMemoryResource>(), 2U, 2);
   tracker->setTrackModel(trackingGeometry(), Propagator{});
+  if (options.emptyLayer >= 0 && options.deadSensors) {
+    tracker->setDeadSensors(sensorsOf(static_cast<LayerID>(options.emptyLayer)));
+  }
   return tracker;
 }
 
@@ -311,11 +350,19 @@ bool sameProposals(const Proposals& host, const std::vector<FollowProposal<maxCh
 /// proposals, tracks and used mask, then the timeframe's tracks.
 Totals compare(DeviceTracker<Det>& device, const Options& options)
 {
-  const Fixture fixture{hits(options.kinkSigma > 1.), kDurationNS};
+  const Fixture fixture{hitsOf(options), kDurationNS};
   const auto vertexList = trackVertices();
   const std::span<const VertexSeed> vertices = options.source == VertexSource::kVertexList ? std::span<const VertexSeed>{vertexList} : std::span<const VertexSeed>{};
   const auto tracker = makeHost(options);
+  // The host's dead mask, all live without dead sensors: the device keeps
+  // the last one it was given across runs.
+  if (!options.deadAfterConfigure) {
+    device.setDeadSensors(tracker->deadMask());
+  }
   configure(device, *tracker);
+  if (options.deadAfterConfigure) {
+    device.setDeadSensors(tracker->deadMask());
+  }
   const auto plan = tracker->planTimeframe(*fixture.frame, frameBounds(*fixture.frame), vertices, options.width);
   BOOST_REQUIRE((device.beginTimeframe(*fixture.frame, plan) == StageStatus::kComplete));
 
@@ -563,6 +610,51 @@ BOOST_AUTO_TEST_CASE(ARunAloneGivesTheHostsTracks)
       tracker->endTimeframe();
       BOOST_TEST(tracks.size() == kTracks);
       BOOST_TEST(sameTracks(host->workingTracks().view(), host->workingTracks().size(), std::as_const(tracks).view(), tracks.size()));
+    }
+  }
+}
+
+/// A dead layer followed on the device as on the host. Layer
+/// `kFirstTwinLayer` holds no rows; the kink iteration's soft tracks, whose
+/// links stop below it, are followed outward across it. Its sensors only
+/// empty, that is a hole and the walk ends there (`followHoles` 0); dead,
+/// the walk steps onto the dead sensor and takes the rows beyond
+/// (`FollowStage::overTargets`): more tracks extended. Every slice,
+/// iteration and track is the host's, the mask reaching the device both
+/// ways: set before `configureRun`, which uploads it, on a tracker that has
+/// none; and on a configured run, uploaded at once. Then cleared, the device
+/// follows as without dead sensors again.
+BOOST_AUTO_TEST_CASE(ADeadLayerIsFollowedAsOnTheHost)
+{
+  auto* device = runtime();
+  for (const auto source : {VertexSource::kBeamLine, VertexSource::kVertexList}) {
+    const Options empty{.source = source, .width = 13, .kinkSigma = 5., .emptyLayer = static_cast<std::int32_t>(kFirstTwinLayer)};
+    auto dead = empty;
+    dead.deadSensors = true;
+    auto deadLater = dead;
+    deadLater.deadAfterConfigure = true;
+
+    // A tracker of its own, never configured: only configureRun uploads the mask.
+    const auto fresh = kernels().makeToyBarrel8Tracker(*device, block(kArenaBytes));
+    Totals withDead;
+    BOOST_TEST_CONTEXT(describe(dead)) { withDead = compare(*fresh, dead); }
+
+    // Another, configured all live first: the mask set on that run goes up at once.
+    const auto tracker = kernels().makeToyBarrel8Tracker(*device, block(kArenaBytes));
+    Totals withEmpty;
+    Totals withDeadLater;
+    Totals cleared;
+    BOOST_TEST_CONTEXT(describe(empty)) { withEmpty = compare(*tracker, empty); }
+    BOOST_TEST_CONTEXT(describe(deadLater)) { withDeadLater = compare(*tracker, deadLater); }
+    BOOST_TEST_CONTEXT(describe(empty) << ", after the dead run") { cleared = compare(*tracker, empty); }
+
+    BOOST_TEST_CONTEXT(describe(dead))
+    {
+      BOOST_TEST(withDead.tracks > 0U);
+      BOOST_TEST(withDead.extended > withEmpty.extended);
+      BOOST_TEST(withDeadLater.extended == withDead.extended);
+      BOOST_TEST(cleared.extended == withEmpty.extended);
+      BOOST_TEST_MESSAGE(device->backend() << " " << describe(dead) << ": " << withDead.tracks << " tracks, " << withDead.extended << " extended; " << withEmpty.extended << " with the layer only empty");
     }
   }
 }
