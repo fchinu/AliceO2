@@ -83,7 +83,7 @@ class WorkspaceBuffer
   /// \a bytes of it.
   [[nodiscard]] std::span<std::byte> take(std::size_t bytes)
   {
-    const std::size_t words = (bytes + sizeof(std::max_align_t) - 1U) / sizeof(std::max_align_t);
+    const std::size_t words = (bytes + sizeof(Word) - 1U) / sizeof(Word);
     if (mWords.size() < words) {
       mWords.resize(words);
     }
@@ -91,7 +91,16 @@ class WorkspaceBuffer
   }
 
  private:
-  std::vector<std::max_align_t> mWords;
+  /// A word of the workspace: max_align_t's size and alignment, but a named
+  /// type. nvcc 12.9's front end fails on std::vector<std::max_align_t> (an
+  /// unnamed struct in GCC's headers) under C++20: "internal error: assertion
+  /// failed at lexical.c, line 22310 in find_allocated_name_reference".
+  struct alignas(alignof(std::max_align_t)) Word {
+    std::array<std::byte, sizeof(std::max_align_t)> bytes;
+  };
+  static_assert(sizeof(Word) == sizeof(std::max_align_t) && alignof(Word) == alignof(std::max_align_t));
+
+  std::vector<Word> mWords;
 };
 
 } // namespace o2::gtrk
