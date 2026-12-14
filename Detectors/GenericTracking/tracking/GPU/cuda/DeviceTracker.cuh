@@ -2679,10 +2679,15 @@ class DeviceTrackerImpl final : public DeviceTracker<Det>
   }
 
   /// The host's dead mask (`setDeadSensors`) into the run's buffer, in the
-  /// sensor cells' view. On mStream: the caller synchronises before
-  /// mHostDead changes.
+  /// sensor cells' view; with no sensor dead, no mask: the view's null, as
+  /// the host's (`SensorCells::view`), and the hole test reads none. On
+  /// mStream: the caller synchronises before mHostDead changes.
   void uploadDead()
   {
+    if (std::ranges::none_of(mHostDead, [](std::uint8_t dead) { return dead != 0U; })) {
+      mSensorCells.dead = nullptr;
+      return;
+    }
     upload(mHostDead.data(), mCellDead, mHostDead.size(), mStream);
     mSensorCells.dead = mCellDead.data();
   }

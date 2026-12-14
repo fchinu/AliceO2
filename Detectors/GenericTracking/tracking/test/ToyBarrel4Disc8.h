@@ -63,6 +63,8 @@ constexpr DiscLayerSpec disc(double z)
 
 struct ToyBarrel4Disc8 {
   static constexpr const char* name = "ToyBarrel4Disc8";
+  /// As the ITS and the MFT: the follow tests step past dead sensors.
+  static constexpr bool hasDeadMap = true;
 
   static constexpr std::array<BarrelLayerSpec, 4> barrelSpecs{{
     {.r = 3., .nStaves = 22, .nModulesPerStave = 5, .phi0 = 0., .tilt = 0.1, .moduleGap = 0.05, .sensor = toy_barrel4_disc8::kBarrelSensor},

@@ -1060,8 +1060,9 @@ class FollowStage : private follow::RateInputs<Rate>
   /// the dead sensor, its material applied and no row taken, and the walk
   /// goes on over that layer's own links from the new state, the targets
   /// still listed dropped; each such step moves at least one layer. Where no
-  /// row is found past it, \a branch is put back as it came. Whether a
-  /// search found a row.
+  /// row is found past it, \a branch is put back as it came. Only layouts
+  /// with a dead map (`Detector::hasDeadMap`) compile the dead step. Whether
+  /// a search found a row.
   ///
   /// On a disc a dead crossing takes no step: it is passed as a gap is. A
   /// step would pair the rows on both sides of the dead disc, and where they
@@ -1089,11 +1090,12 @@ class FollowStage : private follow::RateInputs<Rate>
       list[n] = targets[n];
     }
     std::uint32_t misses = 0U;
-    // The branch before its first step onto a dead sensor, put back where
-    // no row is found past it: the walk's end stays where its last row is.
-    BoundParameters before;
-    CovarianceFactors beforeFactors;
-    std::uint32_t deadSteps = 0U;
+    // With a dead map: the branch before its first step onto a dead sensor,
+    // put back where no row is found past it -- the walk's end stays where
+    // its last row is.
+    [[maybe_unused]] BoundParameters before;          // NOLINT(misc-const-correctness): written only for layouts with a dead map
+    [[maybe_unused]] CovarianceFactors beforeFactors; // NOLINT(misc-const-correctness): written only for layouts with a dead map
+    [[maybe_unused]] std::uint32_t deadSteps = 0U;
     for (std::uint32_t t = 0; t < n; ++t) {
       const follow::Target target = list[t];
       CandidateWindow window;
@@ -1125,31 +1127,35 @@ class FollowStage : private follow::RateInputs<Rate>
       observe.hole(target.layer, crossing);
       branch.crossed = branch.crossed || crossed;
       if (crossed && certain && ++branch.holes > mParameters->followHoles) {
-        if (deadSteps != 0U) {
-          branch.state = before;
-          branch.factors = beforeFactors;
+        if constexpr (Detector<Det>::hasDeadMap) {
+          if (deadSteps != 0U) {
+            branch.state = before;
+            branch.factors = beforeFactors;
+          }
         }
         return false;
       }
       branch.uncertain = branch.uncertain || (crossed && !certain);
-      if (crossing == Crossing::kDead && Detector<Det>::isBarrelLayer(target.layer) && deadSteps < static_cast<std::uint32_t>(Detector<Det>::nLayers)) {
-        // The step onto the dead sensor, without a measurement; one the
-        // state cannot be carried to is taken as a gap, below.
-        Scalar point[3]{};
-        follow::crossingPoint(*mParameters, target.layer, target.prediction, point);
-        BoundParameters at;
-        CovarianceFactors atFactors;
-        if (follow::transportCandidate(mPropagator, *mGeometry, detail::LinkSteps{}, mGeometry->planeAt(deadSensor, point), direction, branch.state, branch.factors, at, atFactors)) {
-          if (deadSteps++ == 0U) {
-            before = branch.state;
-            beforeFactors = branch.factors;
+      if constexpr (Detector<Det>::hasDeadMap) {
+        if (crossing == Crossing::kDead && Detector<Det>::isBarrelLayer(target.layer) && deadSteps < static_cast<std::uint32_t>(Detector<Det>::nLayers)) {
+          // The step onto the dead sensor, without a measurement; one the
+          // state cannot be carried to is taken as a gap, below.
+          Scalar point[3]{};
+          follow::crossingPoint(*mParameters, target.layer, target.prediction, point);
+          BoundParameters at;
+          CovarianceFactors atFactors;
+          if (follow::transportCandidate(mPropagator, *mGeometry, detail::LinkSteps{}, mGeometry->planeAt(deadSensor, point), direction, branch.state, branch.factors, at, atFactors)) {
+            if (deadSteps++ == 0U) {
+              before = branch.state;
+              beforeFactors = branch.factors;
+            }
+            branch.state = at;
+            branch.factors = atFactors;
+            observe.deadStep(target.layer, deadSensor, branch.state, branch.factors);
+            n = targetsOf(branch.state, direction, list);
+            t = ~0U; // the dead layer's targets, from the first
+            continue;
           }
-          branch.state = at;
-          branch.factors = atFactors;
-          observe.deadStep(target.layer, deadSensor, branch.state, branch.factors);
-          n = targetsOf(branch.state, direction, list);
-          t = ~0U; // the dead layer's targets, from the first
-          continue;
         }
       }
       if (!crossed || !certain) {
@@ -1172,9 +1178,11 @@ class FollowStage : private follow::RateInputs<Rate>
         }
       }
     }
-    if (deadSteps != 0U) {
-      branch.state = before;
-      branch.factors = beforeFactors;
+    if constexpr (Detector<Det>::hasDeadMap) {
+      if (deadSteps != 0U) {
+        branch.state = before;
+        branch.factors = beforeFactors;
+      }
     }
     return false;
   }

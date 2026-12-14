@@ -44,6 +44,8 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace o2::gtrk
@@ -94,7 +96,7 @@ struct SensorCellsView {
   const std::uint32_t* offsets = nullptr;
   const std::uint32_t* sensors = nullptr;
   /// Per sensor, nonzero for dead (`Tracker::setDeadSensors`); null: every
-  /// sensor live.
+  /// sensor live, the hole test then reading no mask (`SensorCells::view`).
   const std::uint8_t* dead = nullptr;
 
   /// Every sensor of \a layer listed in a cell that the range \a phi +-
@@ -210,9 +212,36 @@ class SensorCells
   SensorCells() = default;
   explicit SensorCells(const TrackingGeometry<Det>& geometry) { build(geometry); }
 
-  [[nodiscard]] SensorCellsView view() const { return {.layers = mLayers.data(), .offsets = mOffsets.data(), .sensors = mSensors.data(), .dead = mDead.data()}; }
+  /// The view; its dead mask null while no sensor is dead.
+  [[nodiscard]] SensorCellsView view() const { return {.layers = mLayers.data(), .offsets = mOffsets.data(), .sensors = mSensors.data(), .dead = mAnyDead ? mDead.data() : nullptr}; }
+  /// Per sensor, nonzero for dead; `Det::nSensors` long.
   [[nodiscard]] std::span<const std::uint8_t> dead() const { return mDead; }
-  [[nodiscard]] std::span<std::uint8_t> dead() { return mDead; }
+  /// Whether any sensor is dead.
+  [[nodiscard]] bool anyDead() const { return mAnyDead; }
+
+  /// \a sensors dead, every other live. Throws std::out_of_range, the mask
+  /// unchanged, for a sensor beyond the layout's: a dead map of another
+  /// geometry.
+  void setDead(std::span<const SensorID> sensors)
+  {
+    for (const SensorID sensor : sensors) {
+      if (sensor >= mDead.size()) {
+        throw std::out_of_range("dead sensor " + std::to_string(sensor) + " beyond the layout's " + std::to_string(mDead.size()) + " sensors");
+      }
+    }
+    std::ranges::fill(mDead, std::uint8_t{0U});
+    for (const SensorID sensor : sensors) {
+      mDead[sensor] = 1U;
+    }
+    mAnyDead = !sensors.empty();
+  }
+
+  /// \a other's dead sensors, as its `setDead` left them.
+  void copyDead(const SensorCells& other)
+  {
+    mDead = other.mDead;
+    mAnyDead = other.mAnyDead;
+  }
   [[nodiscard]] const std::vector<SensorCellLayer>& layers() const { return mLayers; }
   [[nodiscard]] const std::vector<std::uint32_t>& offsets() const { return mOffsets; }
   [[nodiscard]] const std::vector<std::uint32_t>& sensors() const { return mSensors; }
@@ -379,6 +408,7 @@ class SensorCells
   std::vector<std::uint32_t> mSensors;
   std::vector<SensorFootprint> mFootprints;
   std::vector<std::uint8_t> mDead = std::vector<std::uint8_t>(static_cast<std::size_t>(Det::nSensors), 0U);
+  bool mAnyDead = false; ///< whether mDead marks any sensor
 };
 
 } // namespace o2::gtrk

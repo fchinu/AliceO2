@@ -36,12 +36,14 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -981,6 +983,47 @@ BOOST_AUTO_TEST_CASE(OnlyTheDeadSensorTheTrackCrossesMakesTheStep)
   BOOST_TEST((others.holes[0] == Crossing::kLive));
   BOOST_TEST(others.deadSensors.empty());
   BOOST_TEST(othersProposal.outwardCount == 0U);
+}
+
+/// The sensor cells give the hole test no mask while no sensor is dead,
+/// and the one `setDead` marks while one is; a dead map of another geometry
+/// throws and changes nothing; `copyDead` carries the mask over.
+BOOST_AUTO_TEST_CASE(TheSensorCellsReadNoMaskWhileNoSensorIsDead)
+{
+  using namespace toybarrel8;
+  SensorCells<Det> cells(trackingGeometry());
+  BOOST_TEST(cells.view().dead == nullptr);
+  BOOST_TEST(!cells.anyDead());
+  const std::array<SensorID, 2> dead{3U, static_cast<SensorID>(Det::nSensors - 1)};
+  cells.setDead(dead);
+  BOOST_REQUIRE(cells.view().dead != nullptr);
+  BOOST_TEST(cells.view().dead[3] == 1U);
+  BOOST_TEST(std::ranges::count(cells.dead(), std::uint8_t{1U}) == 2);
+  const std::array<SensorID, 1> beyond{static_cast<SensorID>(Det::nSensors)};
+  BOOST_CHECK_THROW(cells.setDead(beyond), std::out_of_range);
+  BOOST_TEST(std::ranges::count(cells.dead(), std::uint8_t{1U}) == 2);
+  SensorCells<Det> rebuilt(trackingGeometry());
+  rebuilt.copyDead(cells);
+  BOOST_TEST(rebuilt.view().dead != nullptr);
+  BOOST_TEST(std::ranges::equal(rebuilt.dead(), cells.dead()));
+  cells.setDead({});
+  BOOST_TEST(cells.view().dead == nullptr);
+  BOOST_TEST(std::ranges::none_of(cells.dead(), [](std::uint8_t one) { return one != 0U; }));
+}
+
+/// No sensor dead, a mask of zeros or none: the same follow both ways.
+BOOST_AUTO_TEST_CASE(AMaskWithNoSensorDeadFollowsAsNone)
+{
+  using namespace toybarrel8;
+  const auto hits = sensorHelixHits(0.42, 0.025, 1.8);
+  const Fixture fixture{hits};
+  const auto pool = std::make_shared<BoundedMemoryResource>();
+  const auto tracks = fittedTrack(fixture, 2U, 4U, pool);
+  const std::vector<std::uint8_t> used(fixture.frame->size(), kFree);
+  const std::vector<std::uint8_t> zeros(static_cast<std::size_t>(Det::nSensors), 0U);
+  const auto none = followTrack(fixture, tracks, used, followParameters());
+  BOOST_TEST(none.outwardCount + none.inwardCount != 0U);
+  BOOST_TEST(sameProposal(none, followTrack(fixture, tracks, used, followParameters(), true, 0, 1U, zeros)));
 }
 
 /// The unconfirmed drop: row 6 taken, the follow takes row 5,

@@ -278,7 +278,7 @@ class Tracker
     // all live (both `Det::nSensors` long).
     if (overlapLayers<Det> != 0U || std::ranges::any_of(mIterations, [](const auto& parameters) { return parameters.follow; })) {
       SensorCells<Det> cells(geometry);
-      std::ranges::copy(std::as_const(mSensorCells).dead(), cells.dead().begin());
+      cells.copyDead(mSensorCells);
       mSensorCells = std::move(cells);
     }
   }
@@ -286,19 +286,7 @@ class Tracker
   /// The timeframe's dead sensors, into the sensor cells' mask (`deadMask`):
   /// every other sensor live. Throws std::out_of_range, the mask unchanged,
   /// for a sensor beyond the layout's: a dead map of another geometry.
-  void setDeadSensors(std::span<const SensorID> dead)
-  {
-    const auto mask = mSensorCells.dead();
-    for (const SensorID sensor : dead) {
-      if (sensor >= mask.size()) {
-        throw std::out_of_range("dead sensor " + std::to_string(sensor) + " beyond the layout's " + std::to_string(mask.size()) + " sensors");
-      }
-    }
-    std::ranges::fill(mask, std::uint8_t{0U});
-    for (const SensorID sensor : dead) {
-      mask[sensor] = 1U;
-    }
-  }
+  void setDeadSensors(std::span<const SensorID> dead) { mSensorCells.setDead(dead); }
 
   [[nodiscard]] std::uint32_t iterationCount() const { return static_cast<std::uint32_t>(mIterations.size()); }
   [[nodiscard]] const IterationParameters<Det>& iteration(std::uint32_t index) const { return mIterations[index]; }
@@ -546,7 +534,7 @@ class Tracker
     std::span<const std::uint8_t> followUsed;
     /// With the follow, the dead-sensor mask it read (`setDeadSensors`,
     /// `deadMask`), for a replay's `SensorCellsView::dead`; null without
-    /// the follow.
+    /// the follow, or with no sensor dead.
     const std::uint8_t* followDead = nullptr;
     /// With the follow, each selected record's track as the follow and its
     /// refit left it, before the length cut and the pT floor after the follow
@@ -946,7 +934,7 @@ class Tracker
                                   .followStartCount = started ? std::span<const std::uint8_t>{mFollowStartCount} : std::span<const std::uint8_t>{},
                                   .followKept = started ? std::span<const std::uint32_t>{mFollowKept} : std::span<const std::uint32_t>{},
                                   .followUsed = started ? std::span<const std::uint8_t>{mFollowUsed} : std::span<const std::uint8_t>{},
-                                  .followDead = started ? deadMask().data() : nullptr,
+                                  .followDead = started ? mSensorCells.view().dead : nullptr,
                                   .followEndClusters = started && followed ? std::span<const ClusterList<kMaxClusters>>{mFollowEndClusters} : std::span<const ClusterList<kMaxClusters>>{},
                                   .followEndCount = started && followed ? std::span<const std::uint8_t>{mFollowEndCount} : std::span<const std::uint8_t>{},
                                   .followEndState = started && followed ? std::span<const BoundTrackState>{mFollowEndState} : std::span<const BoundTrackState>{},

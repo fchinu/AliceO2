@@ -34,6 +34,8 @@ namespace o2::gtrk::detectors
 
 struct ToyBarrel8 {
   static constexpr const char* name = "ToyBarrel8";
+  /// As the ITS and the MFT: the follow tests step past dead sensors.
+  static constexpr bool hasDeadMap = true;
 
   static constexpr SensorSpec sensor{
     .shape = ShapeType::kRectangle,
