@@ -32,6 +32,7 @@
 #ifndef GTRK_STUDY_TRACKINGINPUT_H_
 #define GTRK_STUDY_TRACKINGINPUT_H_
 
+#include "GenericTracking/Base/Definitions.h"
 #include "GenericTracking/Base/FrameTiming.h"
 #include "GenericTracking/Base/LayerSpec.h"
 #include "GenericTracking/Tracking/Measurement.h"
@@ -67,6 +68,9 @@ struct TrackingInput {
   /// The cluster spans' shares the producer shipped (`ShapeShares<Det>`), as
   /// their bytes (`shapeSharesOf`).
   std::vector<std::uint8_t> shapes;
+  /// The timeframe's dead sensors the tracking read (`Tracker::setDeadSensors`),
+  /// sorted; empty with none.
+  std::vector<SensorID> deadSensors;
 };
 
 /// \a input's cluster spans' shares as \a Det's. Throws std::runtime_error
@@ -83,10 +87,10 @@ template <DetectorLayout Det>
 }
 
 /// Write \a view's \a rows rows, \a offsets, \a vertices, \a beamLine,
-/// \a frames, \a depths and the cluster spans' shares \a shapes (a
-/// `ShapeShares<Det>`'s bytes) to \a path; the caller writes the parameters
+/// \a frames, \a depths, the cluster spans' shares \a shapes (a
+/// `ShapeShares<Det>`'s bytes) and the timeframe's \a deadSensors to \a path; the caller writes the parameters
 /// to `<path>.ini` with `writeParameters`. Throws std::runtime_error.
-void writeTrackingInput(const std::string& path, const MeasurementView& view, std::uint32_t rows, std::span<const std::uint32_t> offsets, std::span<const SeedingVertex> vertices, const BeamLine& beamLine, std::span<const FrameTiming> frames, std::span<const double> depths, std::span<const std::uint8_t> shapes);
+void writeTrackingInput(const std::string& path, const MeasurementView& view, std::uint32_t rows, std::span<const std::uint32_t> offsets, std::span<const SeedingVertex> vertices, const BeamLine& beamLine, std::span<const FrameTiming> frames, std::span<const double> depths, std::span<const std::uint8_t> shapes, std::span<const SensorID> deadSensors);
 
 /// Every configurable parameter to \a path as INI, as
 /// `ConfigurableParam::writeINI` writes it, but GTRKReco<DET>'s floating-point

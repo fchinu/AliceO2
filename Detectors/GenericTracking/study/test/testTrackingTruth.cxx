@@ -174,14 +174,44 @@ BOOST_AUTO_TEST_CASE(TheInputKeepsEachLayersFramesAndItsBoxes)
   }
   const std::vector<std::uint32_t> offsets{0U, 3U};
   const std::vector<double> depths{8.25e-4, -41.25e-4, -40.73e-4};
-  writeTrackingInput(file.path, measurementView(input.columns), static_cast<std::uint32_t>(kClusters.size()), offsets, {}, workflow::nominalBeamLine(), frames, depths, {});
+  writeTrackingInput(file.path, measurementView(input.columns), static_cast<std::uint32_t>(kClusters.size()), offsets, {}, workflow::nominalBeamLine(), frames, depths, {}, {});
   const auto read = readTrackingInput(file.path);
   BOOST_TEST(read.frames == frames);
   BOOST_TEST(read.depths == depths);
+  BOOST_TEST(read.deadSensors.empty());
   for (std::size_t row = 0; row < boxes.size(); ++row) {
     BOOST_TEST(read.columns.timePS[row] == boxes[row].start);
     BOOST_TEST(read.columns.widthPS[row] == boxes[row].width);
   }
+}
+
+/// A tracking input keeps the timeframe's dead sensors, which the bench
+/// tracks with as the producer did.
+BOOST_AUTO_TEST_CASE(TheInputKeepsTheDeadSensors)
+{
+  const TemporaryFile file;
+  const auto input = inputOf(kClusters);
+  const std::vector<std::uint32_t> offsets{0U, 3U};
+  const std::vector<SensorID> dead{2U, 17U, 431U};
+  writeTrackingInput(file.path, measurementView(input.columns), static_cast<std::uint32_t>(kClusters.size()), offsets, {}, workflow::nominalBeamLine(), {}, {}, {}, dead);
+  BOOST_TEST(readTrackingInput(file.path).deadSensors == dead);
+}
+
+/// A dump of an earlier layout, before the dead sensors (version 12), is
+/// refused, not misread.
+BOOST_AUTO_TEST_CASE(AnEarlierInputIsRefused)
+{
+  const TemporaryFile file;
+  const auto input = inputOf(kClusters);
+  const std::vector<std::uint32_t> offsets{0U, 3U};
+  writeTrackingInput(file.path, measurementView(input.columns), static_cast<std::uint32_t>(kClusters.size()), offsets, {}, workflow::nominalBeamLine(), {}, {}, {}, {});
+  {
+    std::fstream patch{file.path, std::ios::binary | std::ios::in | std::ios::out};
+    patch.seekp(8); // past the magic: the version
+    const std::uint32_t earlier = 12U;
+    patch.write(reinterpret_cast<const char*>(&earlier), sizeof(earlier));
+  }
+  BOOST_CHECK_THROW((void)readTrackingInput(file.path), std::runtime_error);
 }
 
 /// Frames for another count than the layout's layers are refused.

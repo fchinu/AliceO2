@@ -45,12 +45,12 @@ constexpr std::array<char, 8> kMagic{'G', 'T', 'R', 'K', 'T', 'I', 'N', '1'};
 
 /// Bumped whenever the layout below, a column's type or a key of the
 /// configuration the dump is written with changes.
-constexpr std::uint32_t kVersion = 12U;
+constexpr std::uint32_t kVersion = 13U;
 
 /// The header: the blocks' element counts and the beam line the rows were
 /// placed about. The blocks follow: the readout frames, every measurement
 /// column in schema order, the grid offsets, the vertices, the measurement
-/// depths.
+/// depths, the cluster spans' shares, the dead sensors.
 struct Header {
   std::array<char, 8> magic = kMagic;
   std::uint32_t version = kVersion;
@@ -62,6 +62,7 @@ struct Header {
   std::uint64_t frameLayers = 0U;
   std::uint64_t depthLayers = 0U;
   std::uint64_t shapeBytes = 0U;
+  std::uint64_t deadSensors = 0U;
   double beamX = 0.;
   double beamY = 0.;
   double beamZ = 0.;
@@ -69,7 +70,7 @@ struct Header {
   double beamSigmaY = 0.;
   double beamSigmaZ = 0.;
 };
-static_assert(std::is_trivially_copyable_v<Header> && sizeof(Header) == 120U, "the header has no padding");
+static_assert(std::is_trivially_copyable_v<Header> && sizeof(Header) == 128U, "the header has no padding");
 static_assert(std::is_trivially_copyable_v<SeedingVertex> && std::is_trivially_copyable_v<FrameTiming>);
 
 constexpr std::array<char, 8> kTruthMagic{'G', 'T', 'R', 'K', 'T', 'R', 'U', '1'};
@@ -151,7 +152,7 @@ void readBlock(std::ifstream& in, T* data, std::size_t count, const char* what)
 
 } // namespace
 
-void writeTrackingInput(const std::string& path, const MeasurementView& view, std::uint32_t rows, std::span<const std::uint32_t> offsets, std::span<const SeedingVertex> vertices, const BeamLine& beamLine, std::span<const FrameTiming> frames, std::span<const double> depths, std::span<const std::uint8_t> shapes)
+void writeTrackingInput(const std::string& path, const MeasurementView& view, std::uint32_t rows, std::span<const std::uint32_t> offsets, std::span<const SeedingVertex> vertices, const BeamLine& beamLine, std::span<const FrameTiming> frames, std::span<const double> depths, std::span<const std::uint8_t> shapes, std::span<const SensorID> deadSensors)
 {
   std::ofstream out{path, std::ios::binary | std::ios::trunc};
   if (!out) {
@@ -164,6 +165,7 @@ void writeTrackingInput(const std::string& path, const MeasurementView& view, st
     .frameLayers = frames.size(),
     .depthLayers = depths.size(),
     .shapeBytes = shapes.size(),
+    .deadSensors = deadSensors.size(),
     .beamX = beamLine.x,
     .beamY = beamLine.y,
     .beamZ = beamLine.z,
@@ -178,6 +180,7 @@ void writeTrackingInput(const std::string& path, const MeasurementView& view, st
   writeBlock(out, vertices.data(), vertices.size());
   writeBlock(out, depths.data(), depths.size());
   writeBlock(out, shapes.data(), shapes.size());
+  writeBlock(out, deadSensors.data(), deadSensors.size());
   out.close();
   if (!out) {
     throw std::runtime_error("tracking input: cannot write " + path);
@@ -283,6 +286,8 @@ TrackingInput readTrackingInput(const std::string& path)
   readBlock(in, input.depths.data(), input.depths.size(), "the measurement depths");
   input.shapes.resize(header.shapeBytes);
   readBlock(in, input.shapes.data(), input.shapes.size(), "the cluster spans' shares");
+  input.deadSensors.resize(header.deadSensors);
+  readBlock(in, input.deadSensors.data(), input.deadSensors.size(), "the dead sensors");
   return input;
 }
 

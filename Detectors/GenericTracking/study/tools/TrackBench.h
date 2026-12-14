@@ -2099,6 +2099,16 @@ std::int32_t track(const Options& options) // NOLINT(readability-function-size):
     interface.initDevice({.backend = options.backend, .device = options.gpuDevice, .arenaMB = options.gpuArenaMB});
   }
   interface.configure({workflow::nominalBzKiloGauss(), input.depths, material}, {input.beamLine, geometry, {}, {}});
+  // The timeframe's dead sensors as the producer's tracking read them, into
+  // the host's mask and the device's copy (`TrackingInterface::setDeadSensors`).
+  struct DumpedDeadSensors {
+    std::span<const SensorID> dead;
+    [[nodiscard]] std::span<const SensorID> deadSensors(std::uint32_t /*orbit*/) const { return dead; }
+  } dumpedDead{input.deadSensors};
+  interface.setDeadSensors(dumpedDead, 0U);
+  if (!input.deadSensors.empty()) {
+    std::cout << std::format("{} dead sensors, as the dump's timeframe had them\n", input.deadSensors.size());
+  }
   auto& tracker = interface.tracker();
   const auto& pool = interface.pool();
   auto* vertexing = interface.vertexing();

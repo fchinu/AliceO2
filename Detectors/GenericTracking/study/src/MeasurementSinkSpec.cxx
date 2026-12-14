@@ -3188,7 +3188,7 @@ class MeasurementSinkTask : public Task
       }
       std::vector<std::uint8_t> shapes(sizeof(input.shipped.shapes));
       std::memcpy(shapes.data(), &input.shipped.shapes, shapes.size());
-      writeTrackingInput(mDumpInput, view, n, offsets, seeds, mInterface.beamLine(), mInterface.frames(), depths, shapes);
+      writeTrackingInput(mDumpInput, view, n, offsets, seeds, mInterface.beamLine(), mInterface.frames(), depths, shapes, mInterface.deadSensors());
       LOGP(info, "tracking input written to {} and {}.ini", mDumpInput, mDumpInput);
       if (mUseMC) {
         writeTrackingTruth(mDumpInput + ".truth", std::span<const std::uint32_t>{columns.clusterIndex.data(), n}, comparisonRows, comparisonParticles, comparisonCollisions, comparisonTrees);
