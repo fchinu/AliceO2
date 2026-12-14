@@ -44,6 +44,7 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -983,6 +984,52 @@ BOOST_AUTO_TEST_CASE(OnlyTheDeadSensorTheTrackCrossesMakesTheStep)
   BOOST_TEST((others.holes[0] == Crossing::kLive));
   BOOST_TEST(others.deadSensors.empty());
   BOOST_TEST(othersProposal.outwardCount == 0U);
+}
+
+/// After a step onto a dead sensor the targets still listed past the dead
+/// layer are kept, predicted again from the new state, beside the dead
+/// layer's own links: as inward on the ITS from layer 5 with layer 4 dead,
+/// whose list (4, 3, 2, 1, 0) layer 4's links (3) alone would cut to 3.
+/// Each layer once, nearest first; one the new state cannot reach passed;
+/// past the capacity, the old targets considered last left out.
+BOOST_AUTO_TEST_CASE(PastADeadLayerTheTargetsStillListedAreKept)
+{
+  const auto target = [](LayerID layer, Scalar distance2) { return follow::Target{.distance2 = distance2, .layer = layer, .prediction = {}}; };
+  const std::array<follow::Target, 5> fromFive{target(4U, 1.F), target(3U, 4.F), target(2U, 9.F), target(1U, 16.F), target(0U, 25.F)};
+  const std::array<follow::Target, 1> fromFour{target(3U, 1.F)};
+  // From layer 4's state: layer 1 nearer than 2 is out of order on purpose,
+  // the list being sorted again; layer 0 unreachable.
+  const auto predict = [&](LayerID layer, follow::Target& again) {
+    if (layer == 0U) {
+      return false;
+    }
+    again = target(layer, layer == 1U ? 2.F : 3.F);
+    return true;
+  };
+  const auto relist = [&]<std::uint32_t Capacity>(std::integral_constant<std::uint32_t, Capacity>) {
+    std::array<follow::Target, 8> list{};
+    std::ranges::copy(fromFive, list.begin());
+    const auto n = follow::relistPastDead<Capacity>(list.data(), static_cast<std::uint32_t>(fromFive.size()), 0U, fromFour.data(), static_cast<std::uint32_t>(fromFour.size()), predict);
+    std::vector<LayerID> layers;
+    for (std::uint32_t i = 0; i < n; ++i) {
+      layers.push_back(list[i].layer);
+    }
+    return layers;
+  };
+  BOOST_TEST(relist(std::integral_constant<std::uint32_t, 8U>{}) == (std::vector<LayerID>{3U, 1U, 2U}), boost::test_tools::per_element());
+
+  // At capacity: three targets in a list of three, the dead layer's own two
+  // links (3, 2) and one of the old ones (1, then 0): 0 is left out.
+  std::array<follow::Target, 3> full{target(4U, 1.F), target(1U, 16.F), target(0U, 25.F)};
+  const std::array<follow::Target, 2> twoOwn{target(3U, 1.F), target(2U, 4.F)};
+  const auto listed = follow::relistPastDead<3U>(full.data(), 3U, 0U, twoOwn.data(), 2U, [&](LayerID layer, follow::Target& again) {
+    again = target(layer, layer == 1U ? 2.F : 3.F);
+    return true;
+  });
+  BOOST_REQUIRE(listed == 3U);
+  BOOST_TEST(full[0].layer == 3U);
+  BOOST_TEST(full[1].layer == 1U);
+  BOOST_TEST(full[2].layer == 2U);
 }
 
 /// The sensor cells give the hole test no mask while no sensor is dead,

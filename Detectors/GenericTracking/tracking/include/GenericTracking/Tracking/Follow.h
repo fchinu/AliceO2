@@ -566,6 +566,47 @@ struct Target {
   LayerCrossingPrediction prediction;
 };
 
+/// The targets after a step onto a dead sensor of \a list[\a t]'s layer,
+/// into \a list: the dead layer's own \a nOwn links \a own, then the
+/// layers of \a list's first \a n not yet tried -- past \a t, no nearer than
+/// the dead layer's crossing, the list being in order of distance --
+/// \a predict(layer, target)ed again from the new state; each layer once,
+/// nearest first, up to \a Capacity. One \a predict refuses is passed: the
+/// new state cannot reach it. How many. Without the old targets the walk
+/// would go on over the dead layer's links only, which need not cover the
+/// current layer's: inward on the ITS from layer 5 with layer 4 dead, to
+/// layer 3 only, never to 2, 1 or 0, which layer 5's own reach.
+template <std::uint32_t Capacity, typename Predict>
+[[nodiscard]] GPUhdi() std::uint32_t relistPastDead(Target* list, std::uint32_t n, std::uint32_t t, const Target* own, std::uint32_t nOwn, const Predict& predict)
+{
+  LayerID untried[Capacity];
+  std::uint32_t nUntried = 0U;
+  for (std::uint32_t i = t + 1U; i < n && nUntried < Capacity; ++i) {
+    untried[nUntried++] = list[i].layer;
+  }
+  std::uint32_t count = 0U;
+  for (; count < nOwn && count < Capacity; ++count) {
+    list[count] = own[count];
+  }
+  for (std::uint32_t k = 0; k < nUntried && count < Capacity; ++k) {
+    bool listed = false;
+    for (std::uint32_t i = 0; i < count; ++i) {
+      listed = listed || list[i].layer == untried[k];
+    }
+    Target again;
+    if (listed || !predict(untried[k], again)) {
+      continue;
+    }
+    std::uint32_t slot = count++;
+    while (slot > 0U && again.distance2 < list[slot - 1U].distance2) {
+      list[slot] = list[slot - 1U];
+      --slot;
+    }
+    list[slot] = again;
+  }
+  return count;
+}
+
 } // namespace follow
 
 /// One track's follow: outward from its outward
@@ -619,6 +660,8 @@ class FollowStage : private follow::RateInputs<Rate>
 {
  public:
   static constexpr std::uint32_t kMaxClusters = maxChainLayers<Det>;
+  /// A step's targets with those a gap or a dead step adds (`overTargets`).
+  static constexpr std::uint32_t kListCapacity = 2U * follow::maxDegree<Det>;
   using TrackView = typename BoundedColumns<TrackOf<kMaxClusters>::template RecordT>::ConstView;
   using Proposal = FollowProposal<kMaxClusters>;
   using Branch = follow::Branch<kMaxClusters>;
@@ -995,6 +1038,24 @@ class FollowStage : private follow::RateInputs<Rate>
     return true;
   }
 
+  /// \a layer as a target from \a start, a state's `layerCrossingStart`, in
+  /// \a direction: its nominal crossing and its distance from the state;
+  /// false where the crossing cannot be predicted.
+  [[nodiscard]] GPUhdi() GPUAlwaysInline() bool predictTarget(const LayerCrossingStart& start, LayerID layer, PropagationDirection direction, follow::Target& target) const
+  {
+    const auto prediction = predictLayerCrossing(*mParameters, start, layer, direction);
+    if (prediction.status != PropagationStatus::kOk) {
+      return false;
+    }
+    Scalar point[3]{};
+    follow::crossingPoint(*mParameters, layer, prediction, point);
+    const Scalar dx = point[0] - start.position[0];
+    const Scalar dy = point[1] - start.position[1];
+    const Scalar dz = point[2] - start.position[2];
+    target = {.distance2 = (dx * dx) + (dy * dy) + (dz * dz), .layer = layer, .prediction = prediction};
+    return true;
+  }
+
   /// The layers a step from \a state may reach in \a direction, into
   /// \a targets, nearest crossing first; how many.
   [[nodiscard]] GPUhdi() std::uint32_t targetsOf(const BoundParameters& state, PropagationDirection direction, follow::Target* targets) const
@@ -1011,21 +1072,14 @@ class FollowStage : private follow::RateInputs<Rate>
     const auto* indices = forward ? mParameters->allOutLinkIndices : mParameters->allInLinkIndices;
     // The state's part of every link's crossing, once.
     const auto start = layerCrossingStart(mPropagator, mGeometry->planeOf(state), state);
-    const Scalar* here = start.position;
     std::uint32_t nTargets = 0U;
     for (auto at = offsets[current]; at < offsets[current + 1U]; ++at) {
       const auto link = indices[at];
       const LayerID layer = forward ? mParameters->linkTargets[link] : mParameters->linkSources[link];
-      const auto prediction = predictLayerCrossing(*mParameters, start, layer, direction);
-      if (prediction.status != PropagationStatus::kOk) {
+      follow::Target target;
+      if (!predictTarget(start, layer, direction, target)) {
         continue;
       }
-      Scalar point[3]{};
-      follow::crossingPoint(*mParameters, layer, prediction, point);
-      const Scalar dx = point[0] - here[0];
-      const Scalar dy = point[1] - here[1];
-      const Scalar dz = point[2] - here[2];
-      const follow::Target target{.distance2 = (dx * dx) + (dy * dy) + (dz * dz), .layer = layer, .prediction = prediction};
       // With one link there is nothing to sort; compiling the loop out also
       // spares GCC's -Warray-bounds a subscript it cannot prove unreachable.
       // The link tables are `outLinks<Det>`/`inLinks<Det>`'s (Iteration.h), so
@@ -1054,15 +1108,15 @@ class FollowStage : private follow::RateInputs<Rate>
   /// sensor's edge to tell (the branch then `uncertain`), adds the targets
   /// beyond it. With \a Rate, a search that sets \a refused (rows in the
   /// gate, all refused on their rate) on an active layer ends the step there.
-  /// One crossed in dead sensors only -- certainly inside one,
-  /// no live one certainly crossed (`crossesSensor`) -- is no hole. On a barrel
-  /// layer it is a step without a measurement: \a branch is carried onto
-  /// the dead sensor, its material applied and no row taken, and the walk
-  /// goes on over that layer's own links from the new state, the targets
-  /// still listed dropped; each such step moves at least one layer. Where no
-  /// row is found past it, \a branch is put back as it came. Only layouts
-  /// with a dead map (`Detector::hasDeadMap`) compile the dead step. Whether
-  /// a search found a row.
+  /// One crossed in dead sensors only -- certainly inside one, no live one
+  /// certainly crossed (`crossesSensor`) -- is no hole. On a barrel layer it
+  /// is a step without a measurement: \a branch is carried onto the dead
+  /// sensor, its material applied and no row taken, and the walk goes on
+  /// from the new state over the dead layer's own links and the targets
+  /// still listed past it (`relistPastDead`); each such step moves at least
+  /// one layer. Where no row is found past it, \a branch is put back as it
+  /// came. Only layouts with a dead map (`Detector::hasDeadMap`) compile the
+  /// dead step. Whether a search found a row.
   ///
   /// On a disc a dead crossing takes no step: it is passed as a gap is. A
   /// step would pair the rows on both sides of the dead disc, and where they
@@ -1071,19 +1125,13 @@ class FollowStage : private follow::RateInputs<Rate>
   /// targets beyond it pair no such rows: one the branch's layer has no
   /// material to -- across discs, no link -- makes no window
   /// (`targetWindow`).
-  ///
-  /// A gap left open: the dead layer's links need not cover the current
-  /// layer's. Inward on the ITS, from layer 5 with layer 4 dead the walk goes
-  /// on over layer 4's inward links, to layer 3 only, never to 2, 1 or 0,
-  /// which layer 5's own reach. It matters only with a live hole right past
-  /// the dead layer and `followHoles` >= 1 (0 by default).
   template <typename Observer, typename Search>
   [[nodiscard]] GPUhdi() GPUAlwaysInline() bool overTargets(Branch& branch, const TimeEstPS& box, PropagationDirection direction, const follow::Target* targets, std::uint32_t nTargets, const Observer& observe, const Search& search) const
   {
     // A target the state crosses in a gap, or may, adds the layers its own
     // links lead to, from the same state, in order of distance: the track
     // reaches them without a row on the gap's layer.
-    constexpr std::uint32_t kCapacity = 2U * follow::maxDegree<Det>;
+    constexpr std::uint32_t kCapacity = kListCapacity;
     follow::Target list[kCapacity];
     std::uint32_t n = 0U;
     for (; n < nTargets; ++n) {
@@ -1152,8 +1200,8 @@ class FollowStage : private follow::RateInputs<Rate>
             branch.state = at;
             branch.factors = atFactors;
             observe.deadStep(target.layer, deadSensor, branch.state, branch.factors);
-            n = targetsOf(branch.state, direction, list);
-            t = ~0U; // the dead layer's targets, from the first
+            n = relistPastDead(branch.state, direction, list, n, t);
+            t = ~0U; // the new list, from its first
             continue;
           }
         }
@@ -1185,6 +1233,18 @@ class FollowStage : private follow::RateInputs<Rate>
       }
     }
     return false;
+  }
+
+  /// The targets after a step onto a dead sensor of \a list[\a t]'s layer,
+  /// into \a list from \a state (`follow::relistPastDead`): the dead layer's
+  /// own links (`targetsOf`) and \a list's first \a n not yet tried,
+  /// predicted again from \a state (`predictTarget`). How many.
+  [[nodiscard]] GPUhdi() std::uint32_t relistPastDead(const BoundParameters& state, PropagationDirection direction, follow::Target* list, std::uint32_t n, std::uint32_t t) const
+  {
+    follow::Target own[follow::maxDegree<Det>];
+    const std::uint32_t nOwn = targetsOf(state, direction, own);
+    const auto start = layerCrossingStart(mPropagator, mGeometry->planeOf(state), state);
+    return follow::relistPastDead<kListCapacity>(list, n, t, own, nOwn, [&](LayerID layer, follow::Target& again) { return predictTarget(start, layer, direction, again); });
   }
 
   /// The inactive layers (\a Det's `inactiveLayers`) \a rows' first \a count
