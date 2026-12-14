@@ -566,6 +566,41 @@ struct Target {
   LayerCrossingPrediction prediction;
 };
 
+/// What steps onto dead sensors change on a branch
+/// (`FollowStage::overTargets`), kept from before the first of them to put
+/// it back where no row is found past them: its state, factors, holes,
+/// crossings and step material.
+struct DeadStepUndo {
+  BoundParameters state;
+  CovarianceFactors factors;
+  std::uint32_t holes = 0U;
+  bool crossed = false;
+  bool uncertain = false;
+  Scalar stepX2X0 = 0.F;
+
+  template <std::size_t K>
+  GPUhdi() GPUAlwaysInline() void keep(const Branch<K>& branch)
+  {
+    state = branch.state;
+    factors = branch.factors;
+    holes = branch.holes;
+    crossed = branch.crossed;
+    uncertain = branch.uncertain;
+    stepX2X0 = branch.stepX2X0;
+  }
+
+  template <std::size_t K>
+  GPUhdi() GPUAlwaysInline() void restore(Branch<K>& branch) const
+  {
+    branch.state = state;
+    branch.factors = factors;
+    branch.holes = holes;
+    branch.crossed = crossed;
+    branch.uncertain = uncertain;
+    branch.stepX2X0 = stepX2X0;
+  }
+};
+
 /// The targets after a step onto a dead sensor of \a list[\a t]'s layer,
 /// into \a list: the dead layer's own \a nOwn links \a own, then the
 /// layers of \a list's first \a n not yet tried -- past \a t, no nearer than
@@ -1114,9 +1149,11 @@ class FollowStage : private follow::RateInputs<Rate>
   /// sensor, its material applied and no row taken, and the walk goes on
   /// from the new state over the dead layer's own links and the targets
   /// still listed past it (`relistPastDead`); each such step moves at least
-  /// one layer. Where no row is found past it, \a branch is put back as it
-  /// came. Only layouts with a dead map (`Detector::hasDeadMap`) compile the
-  /// dead step. Whether a search found a row.
+  /// one layer. A row found past dead sensors adds their x/X0 to its step's
+  /// (`Branch::stepX2X0`); where none is, \a branch is put back as it came,
+  /// its holes and crossings with it (`follow::DeadStepUndo`). Only layouts
+  /// with a dead map (`Detector::hasDeadMap`) compile the dead step. Whether
+  /// a search found a row.
   ///
   /// On a disc a dead crossing takes no step: it is passed as a gap is. A
   /// step would pair the rows on both sides of the dead disc, and where they
@@ -1124,7 +1161,9 @@ class FollowStage : private follow::RateInputs<Rate>
   /// `LinkMaterial::composedStep` composes barrel layers only. A gap's
   /// targets beyond it pair no such rows: one the branch's layer has no
   /// material to -- across discs, no link -- makes no window
-  /// (`targetWindow`).
+  /// (`targetWindow`). On the MFT a track crossing a dead half-disc thus ends
+  /// there, unless a link of its layer skips the disc; stepping past dead
+  /// discs needs discs composed in `composedStep`.
   template <typename Observer, typename Search>
   [[nodiscard]] GPUhdi() GPUAlwaysInline() bool overTargets(Branch& branch, const TimeEstPS& box, PropagationDirection direction, const follow::Target* targets, std::uint32_t nTargets, const Observer& observe, const Search& search) const
   {
@@ -1140,10 +1179,11 @@ class FollowStage : private follow::RateInputs<Rate>
     std::uint32_t misses = 0U;
     // With a dead map: the branch before its first step onto a dead sensor,
     // put back where no row is found past it -- the walk's end stays where
-    // its last row is.
-    [[maybe_unused]] BoundParameters before;          // NOLINT(misc-const-correctness): written only for layouts with a dead map
-    [[maybe_unused]] CovarianceFactors beforeFactors; // NOLINT(misc-const-correctness): written only for layouts with a dead map
+    // its last row is -- and the dead steps' x/X0, which a row found past
+    // them adds to its step's.
+    [[maybe_unused]] follow::DeadStepUndo before; // NOLINT(misc-const-correctness): written only for layouts with a dead map
     [[maybe_unused]] std::uint32_t deadSteps = 0U;
+    [[maybe_unused]] Scalar deadX2X0 = 0.F;
     for (std::uint32_t t = 0; t < n; ++t) {
       const follow::Target target = list[t];
       CandidateWindow window;
@@ -1156,6 +1196,9 @@ class FollowStage : private follow::RateInputs<Rate>
       noteStepSearches(misses++);
       bool refused = false;
       if (search(target, window, traversed, refused)) {
+        if constexpr (Detector<Det>::hasDeadMap) {
+          branch.stepX2X0 += deadX2X0;
+        }
         return true;
       }
       if constexpr (Rate) {
@@ -1177,8 +1220,7 @@ class FollowStage : private follow::RateInputs<Rate>
       if (crossed && certain && ++branch.holes > mParameters->followHoles) {
         if constexpr (Detector<Det>::hasDeadMap) {
           if (deadSteps != 0U) {
-            branch.state = before;
-            branch.factors = beforeFactors;
+            before.restore(branch);
           }
         }
         return false;
@@ -1186,17 +1228,19 @@ class FollowStage : private follow::RateInputs<Rate>
       branch.uncertain = branch.uncertain || (crossed && !certain);
       if constexpr (Detector<Det>::hasDeadMap) {
         if (crossing == Crossing::kDead && Detector<Det>::isBarrelLayer(target.layer) && deadSteps < static_cast<std::uint32_t>(Detector<Det>::nLayers)) {
-          // The step onto the dead sensor, without a measurement; one the
-          // state cannot be carried to is taken as a gap, below.
+          // The step onto the dead sensor, without a measurement, its
+          // material applied; one the state cannot be carried to is taken as
+          // a gap, below.
           Scalar point[3]{};
           follow::crossingPoint(*mParameters, target.layer, target.prediction, point);
           BoundParameters at;
           CovarianceFactors atFactors;
-          if (follow::transportCandidate(mPropagator, *mGeometry, detail::LinkSteps{}, mGeometry->planeAt(deadSensor, point), direction, branch.state, branch.factors, at, atFactors)) {
+          detail::StepMaterial stepped;
+          if (follow::transportCandidate(mPropagator, *mGeometry, detail::LinkSteps{}, mGeometry->planeAt(deadSensor, point), direction, branch.state, branch.factors, at, atFactors, &stepped)) {
             if (deadSteps++ == 0U) {
-              before = branch.state;
-              beforeFactors = branch.factors;
+              before.keep(branch);
             }
+            deadX2X0 += stepped.nearerX2X0 + stepped.fartherX2X0;
             branch.state = at;
             branch.factors = atFactors;
             observe.deadStep(target.layer, deadSensor, branch.state, branch.factors);
@@ -1228,8 +1272,7 @@ class FollowStage : private follow::RateInputs<Rate>
     }
     if constexpr (Detector<Det>::hasDeadMap) {
       if (deadSteps != 0U) {
-        branch.state = before;
-        branch.factors = beforeFactors;
+        before.restore(branch);
       }
     }
     return false;

@@ -1032,6 +1032,60 @@ BOOST_AUTO_TEST_CASE(PastADeadLayerTheTargetsStillListedAreKept)
   BOOST_TEST(full[2].layer == 2U);
 }
 
+/// A walk put back after a dead layer keeps nothing of what it saw past it.
+/// The track and rows of `ADeadLayerIsNoHoleAndTheRowsBeyondItAreTaken`, with
+/// layer 5 dead and layer 6's row taken: past the dead step layer 6 is a
+/// live hole, over the iteration's budget of none. The walk is put back as
+/// it came: its holes with it, so it ends for want of a row, not on holes.
+BOOST_AUTO_TEST_CASE(AWalkPutBackAfterADeadLayerKeepsNoHoleFromPastIt)
+{
+  using namespace toybarrel8;
+  struct Observer : follow::NoObserver {
+    std::vector<std::pair<LayerID, Crossing>>* holes = nullptr;
+    FollowEnd* outwardEnd = nullptr;
+    mutable bool outward = false;
+    void begin(PropagationDirection direction) const { outward = direction == PropagationDirection::kForward; }
+    void hole(LayerID layer, Crossing crossing) const
+    {
+      if (outward) {
+        holes->emplace_back(layer, crossing);
+      }
+    }
+    void end(FollowEnd why) const
+    {
+      if (outward) {
+        *outwardEnd = why;
+      }
+    }
+  };
+  const auto hits = sensorHelixHits(0.42, 0.025, 1.8);
+  const Fixture fixture{hits};
+  const auto pool = std::make_shared<BoundedMemoryResource>();
+  const auto tracks = fittedTrack(fixture, 0U, 4U, pool);
+  std::vector<std::uint8_t> used(fixture.frame->size(), kFree);
+  used[fixture.row(5U)] = kExclusive;
+  used[fixture.row(6U)] = kExclusive;
+  std::vector<std::uint8_t> dead(static_cast<std::size_t>(Det::nSensors), 0U);
+  for (SensorID sensor = firstSensorOfLayer<Det>(5U); sensor < firstSensorOfLayer<Det>(6U); ++sensor) {
+    dead[sensor] = 1U;
+  }
+  const auto parameters = followParameters();
+  const auto widths = widthBounds(fixture);
+  const auto view = tracks.view();
+  auto cells = toyCells().view();
+  cells.dead = dead.data();
+  std::vector<ToyProposal> proposals(1U);
+  const FollowStage<Det> stage{&parameters, fixture.frame.get(), &trackingGeometry(), Propagator{}, view, used.data(), widths.data(), cells, proposals.data(), false, 0U};
+  std::vector<std::pair<LayerID, Crossing>> holes;
+  auto end = FollowEnd::kCapacity;
+  stage.follow(view.state[0], view.outwardState[0], view.clusters[0], view.count[0], proposals[0], Observer{{}, &holes, &end});
+  BOOST_TEST(proposals[0].outwardCount == 0U);
+  BOOST_REQUIRE(holes.size() == 2U);
+  BOOST_TEST((holes[0] == std::pair{LayerID{5U}, Crossing::kDead}));
+  BOOST_TEST((holes[1] == std::pair{LayerID{6U}, Crossing::kLive}));
+  BOOST_TEST((end == FollowEnd::kNoRow));
+}
+
 /// The sensor cells give the hole test no mask while no sensor is dead,
 /// and the one `setDead` marks while one is; a dead map of another geometry
 /// throws and changes nothing; `copyDead` carries the mask over.
