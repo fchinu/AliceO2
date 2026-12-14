@@ -200,6 +200,19 @@ struct Detector {
     }
   }();
 
+  /// Whether the detector has a dead map (`Layout::hasDeadMap`; none if the
+  /// layout declares none): sensors read out at no time of a timeframe, which
+  /// the follow passes over without a hole (Follow.h, `crossesSensor`). The
+  /// ITS's and the MFT's (WorkflowITSMFT/DeadChipCondition.h). Without one the
+  /// follow's dead steps are not compiled and the hole test reads no mask.
+  static constexpr bool hasDeadMap = [] {
+    if constexpr (requires { Layout::hasDeadMap; }) {
+      return static_cast<bool>(Layout::hasDeadMap);
+    } else {
+      return false;
+    }
+  }();
+
   /// The layers whose clusters carry their own time box, not a readout
   /// frame's record (`Layout::hitTimedLayers`, a bit per layer; none if the
   /// layout declares none): the measurement producer keeps a cluster's box

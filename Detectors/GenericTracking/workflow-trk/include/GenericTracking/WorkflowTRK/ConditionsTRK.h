@@ -26,6 +26,7 @@
 #ifndef GTRK_WORKFLOWS_CONDITIONSTRK_H_
 #define GTRK_WORKFLOWS_CONDITIONSTRK_H_
 
+#include "GenericTracking/Base/Definitions.h"
 #include "GenericTracking/Base/LayerSpec.h"
 #include "GenericTracking/Detectors/TRKFT3.h"
 #include "GenericTracking/Detectors/TRKFT3TOF.h"
@@ -52,6 +53,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <format>
 #include <memory>
 #include <stdexcept>
@@ -119,7 +121,6 @@ template <bool WithMaterial>
 class Conditions<detectors::TRKFT3, WithMaterial>
 {
  public:
-  /// No dead map (`deadSensors`): ALICE 3 has none, nothing is dead.
   explicit Conditions(std::vector<o2::framework::InputSpec>& inputs)
     : mRequest(std::make_shared<o2::base::GRPGeomRequest>(false, false, false, false, false, o2::base::GRPGeomRequest::Aligned, inputs)),
       mDictionaries(inputs)
@@ -178,6 +179,9 @@ class Conditions<detectors::TRKFT3, WithMaterial>
   {
     return mMaterial.lut();
   }
+
+  /// No dead map: ALICE 3 has none, nothing is dead.
+  [[nodiscard]] static std::span<const SensorID> deadSensors(std::uint32_t /*orbit*/) { return {}; }
 
  private:
   std::shared_ptr<o2::base::GRPGeomRequest> mRequest;
@@ -242,6 +246,9 @@ class Conditions<detectors::TRKFT3TOF, WithMaterial>
   {
     return mMaterial.lut();
   }
+
+  /// No dead map: ALICE 3 has none, nothing is dead.
+  [[nodiscard]] static std::span<const SensorID> deadSensors(std::uint32_t /*orbit*/) { return {}; }
 
  private:
   Conditions<detectors::TRKFT3, false> mTrk;

@@ -38,6 +38,8 @@ namespace o2::gtrk::detectors
 
 struct MFT {
   static constexpr const char* name = "MFT";
+  /// A time-dependent dead map (`MFT/Calib/TimeDeadMap`) per timeframe.
+  static constexpr bool hasDeadMap = true;
   static constexpr std::array<PlacedLayerSpec, 0> barrelLayers{};
   // clang-format off
   // Chip counts measured by o2-gtrk-import-geometry from an aligned o2sim_geometry-aligned.root: 936 chips.

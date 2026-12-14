@@ -87,7 +87,7 @@ class Conditions<Det, WithMaterial, Holder>
     inputs.emplace_back(inputBinding<Det>("geomTGeo"), origin(), "GEOMTGEO", 0, o2::framework::Lifetime::Condition, o2::framework::ccdbParamSpec(detector + "/Config/Geometry"));
     inputs.emplace_back(inputBinding<Det>("alpideParam"), origin(), "ALPIDEPARAM", 0, o2::framework::Lifetime::Condition, o2::framework::ccdbParamSpec(detector + "/Config/AlpideParam"));
     MaterialConditionOf<Det, WithMaterial>::declare(inputs);
-    if constexpr (WithMaterial) {
+    if constexpr (Detector<Det>::hasDeadMap) {
       DeadChipCondition<Det>::declare(inputs);
     }
   }
@@ -119,7 +119,7 @@ class Conditions<Det, WithMaterial, Holder>
     pc.inputs().get<GeometryTGeoType*>(inputBinding<Det>("geomTGeo").c_str());
     pc.inputs().get<AlpideParamOf<Det>*>(inputBinding<Det>("alpideParam").c_str()); // the CCDB fetcher updates the singleton
     MaterialConditionOf<Det, WithMaterial>::checkUpdates(pc);
-    if constexpr (WithMaterial) {
+    if constexpr (Detector<Det>::hasDeadMap) {
       DeadChipCondition<Det>::checkUpdates(pc);
     }
   }
@@ -140,7 +140,7 @@ class Conditions<Det, WithMaterial, Holder>
       LOGP(info, "{} GeometryTGeo from the CCDB adopted", Det::name);
       return true;
     }
-    if constexpr (WithMaterial) {
+    if constexpr (Detector<Det>::hasDeadMap) {
       return mDeadChips.finaliseCCDB(matcher, obj);
     }
     return false;
@@ -188,12 +188,16 @@ class Conditions<Det, WithMaterial, Holder>
     return mMaterial.lut();
   }
 
-  /// The sensors dead at \a orbit (DeadChipCondition.h). Valid until the
-  /// next call.
+  /// The sensors dead at \a orbit (DeadChipCondition.h), none for a
+  /// detector without a dead map (ITS3). Valid until the next call.
   [[nodiscard]] std::span<const SensorID> deadSensors(std::uint32_t orbit)
-    requires WithMaterial
   {
-    return mDeadChips.deadSensors(orbit);
+    if constexpr (Detector<Det>::hasDeadMap) {
+      return mDeadChips.deadSensors(orbit);
+    } else {
+      static_cast<void>(orbit);
+      return {};
+    }
   }
 
  private:
@@ -201,7 +205,7 @@ class Conditions<Det, WithMaterial, Holder>
 
   std::shared_ptr<o2::base::GRPGeomRequest> mRequest; ///< the run-wide conditions' request, in a device of its own
   [[no_unique_address]] MaterialConditionOf<Det, WithMaterial> mMaterial;
-  DeadChipCondition<Det> mDeadChips; ///< an input with `WithMaterial` only
+  DeadChipCondition<Det> mDeadChips; ///< an input where the detector has a dead map (`Detector<Det>::hasDeadMap`)
 };
 
 } // namespace o2::gtrk::workflow

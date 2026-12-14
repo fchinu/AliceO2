@@ -66,7 +66,6 @@
 #include <array>
 #include <chrono>
 #include <cmath>
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -252,16 +251,14 @@ class TrackingInterface
     }
   }
 
-  /// The timeframe's dead sensors at \a orbit, from \a conditions where the
-  /// detector has a dead map (`deadSensors(orbit)`); else none: after
-  /// `configureFor`, before the vertices and the tracking.
+  /// The timeframe's dead sensors at \a orbit, \a conditions'
+  /// `deadSensors(orbit)`, which every detector's conditions have (none
+  /// without a dead map): after `configureFor`, before the vertices and the
+  /// tracking.
   template <class Conditions>
   void setDeadSensors(Conditions& conditions, std::uint32_t orbit)
   {
-    std::span<const SensorID> dead;
-    if constexpr (requires { { conditions.deadSensors(orbit) } -> std::convertible_to<std::span<const SensorID>>; }) {
-      dead = conditions.deadSensors(orbit);
-    }
+    const std::span<const SensorID> dead = conditions.deadSensors(orbit);
     mDeadSensors.assign(dead.begin(), dead.end());
     mTracker->setDeadSensors(mDeadSensors);
     // The device tracker follows on its own copy of the host's mask.

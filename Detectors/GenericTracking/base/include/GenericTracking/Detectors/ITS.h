@@ -33,6 +33,8 @@ namespace o2::gtrk::detectors
 
 struct ITS {
   static constexpr const char* name = "ITS";
+  /// A time-dependent dead map (`ITS/Calib/TimeDeadMap`) per timeframe.
+  static constexpr bool hasDeadMap = true;
   /// The layers on which a particle can leave two rows, on two overlapping
   /// sensors (LayerLinks.h `overlapLayers`): every one -- neighbouring
   /// staves overlap, and in the outer barrel a stave's two half-staves.
